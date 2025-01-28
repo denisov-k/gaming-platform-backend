@@ -1,0 +1,15 @@
+{
+  "storage": {
+    "host": "",
+    "port": "6432",
+    "db": "",
+    "user": "admin",
+    "password": ""
+  },
+  "http": {
+    "port": 3000
+  },
+  "auth": {
+    "secret": ""
+  }
+}
