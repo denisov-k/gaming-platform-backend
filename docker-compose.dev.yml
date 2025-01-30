@@ -6,7 +6,7 @@ services:
     container_name: gaming-platform-backend
     working_dir: /app
     ports:
-      - "3000:3000"
+      - "3002:3000"
     env_file:
       - .env
     depends_on:
@@ -53,3 +53,9 @@ services:
           memory: 4G
     networks:
       - gaming-platform
+
+volumes:
+  postgres: {}
+networks:
+  gaming-platform:
+    external: true
