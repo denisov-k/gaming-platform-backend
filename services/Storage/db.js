@@ -15,6 +15,9 @@ function sequelize(Config) {
         min: 0,
         acquire: 300000,
         idle: 10000
+      },
+      query: {
+        timeout: 10000
       }
     }
   );
@@ -24,8 +27,8 @@ function sequelize(Config) {
   db.Sequelize = Sequelize;
   db.sequelize = sequelize;
 
-  db.user = require("./user/model.js")(sequelize, Sequelize);
-  db.transaction = require("./transaction/model.js")(sequelize, Sequelize);
+  db.user = require("./models/user.js")(sequelize, Sequelize);
+  db.transaction = require("./models/transaction.js")(sequelize, Sequelize);
 
   db.transaction.belongsTo(db.user, {
     foreignKey: "user_id"

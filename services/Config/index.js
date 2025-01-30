@@ -3,7 +3,7 @@ const fs = require('fs');
 let ENV_CURRENT = process.env.NODE_ENV;
 let BASE_PATH = './configs/{env}.json';
 
-let Config = {
+let Index = {
   data: null,
   rev: 'n/a',
   init() {
@@ -18,4 +18,4 @@ let Config = {
   }
 };
 
-module.exports = Config;
+module.exports = Index;

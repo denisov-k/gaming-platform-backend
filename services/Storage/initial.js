@@ -1,4 +1,4 @@
-function initial() {
+async function initial() {
 
 }
 

@@ -1,51 +1,105 @@
-const Storage = require("../Storage");
+const {Op, Sequelize} = require("sequelize");
+const Storage = require("../../services/Storage");
 const Transaction = Storage.db.transaction;
 const User = Storage.db.user;
 
 class TransactionsController {
 
-  async increase(boc, amount, address) {
-    /*const cell = TonWeb.boc.Cell.fromBoc(base64ToUint8Array(boc));
-    console.log(cell);
-
-    return cell;*/
-
-    let user = await User.findOne({
+  async getTransactions(userId) {
+    const transactions = await Storage.db.transaction.findAll({
       where: {
-        address: address,
+        user_id: userId,
+        executed_at: {
+          [Op.not]: null
+        }
       },
+      attributes: [
+        'reason',
+        'type',
+        [Sequelize.fn('SUM', Sequelize.col('amount')), 'amount'],
+        'executed_at',
+      ],
+      group: ['type', 'executed_at', 'reason'],
+      order: [[Sequelize.col("executed_at"), "DESC"]],
     });
 
-    if (!user)
-      throw new Error('No user with specified address');
-
-    return Transaction.create({
-      user_id: user.id,
-      amount,
-      type: 'increase'
-    });
+    return transactions.map(transaction => transaction);
   }
 
-  async decrease(amount, id) {
-    /*const cell = TonWeb.boc.Cell.fromBoc(base64ToUint8Array(boc));
-    console.log(cell);
-
-    return cell;*/
-
-    let user = await User.findOne({
-      where: {
-        id: id,
-      },
-    });
-
-    if (!user)
-      throw new Error('No user with specified address');
-
-    return Transaction.create({
-      user_id: user.id,
+  async increase(userId, amount, reason, executed, t) {
+    await Transaction.create({
+      user_id: userId,
       amount,
-      type: 'decrease'
-    });
+      type: 'increase',
+      reason,
+      executed_at: executed ? Date.now() : null
+    }, {transaction: t});
+
+    return this.updateUserBalance(userId, t);
+  }
+
+  async decrease(userId, amount, reason, executed, t) {
+    await Transaction.create({
+      user_id: userId,
+      amount,
+      type: 'decrease',
+      reason,
+      executed_at: executed ? Date.now() : null
+    }, {transaction: t});
+
+    return this.updateUserBalance(userId, t);
+  }
+
+  updateUserBalance(userId, t) {
+    const executed = Storage.db.transaction.findAll({
+      where: {
+        user_id: userId,
+        executed_at: {
+          [Op.not]: null
+        }
+      },
+      lock: false, transaction: t
+    }).then((transactions) => {
+      return transactions.reduce((accum, transaction) => {
+        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
+      }, 0)
+    }).then(async (balance) => {
+      await Storage.db.user.update({
+        balance: balance
+      }, {
+        where: {
+          id: userId
+        },
+        lock: false, transaction: t
+      });
+      return balance;
+    })
+
+    const nonExecuted = Storage.db.transaction.findAll({
+      where: {
+        user_id: userId,
+        executed_at: {
+          [Op.is]: null
+        }
+      },
+      lock: false, transaction: t
+    }).then((transactions) => {
+      return transactions.reduce((accum, transaction) => {
+        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
+      }, 0)
+    }).then(async (unclaimedBalance) => {
+      await Storage.db.user.update({
+        unclaimed_balance: unclaimedBalance
+      }, {
+        where: {
+          id: userId
+        },
+        lock: false, transaction: t
+      });
+      return unclaimedBalance;
+    })
+
+    return Promise.all([executed, nonExecuted]);
   }
 }
 

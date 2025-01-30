@@ -1,5 +1,5 @@
-const Config = require('./config').init();
-const Storage = require('./controllers/Storage');
+const Config = require('./services/Config').init();
+const Storage = require('./services/Storage');
 const express = require('express');
 const app = express();
 const cors = require('cors');

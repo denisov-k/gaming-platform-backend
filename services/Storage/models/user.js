@@ -1,19 +1,22 @@
 module.exports = (sequelize, Sequelize) => {
   return sequelize.define("users", {
-    name: {
+    first_name: {
       type: Sequelize.STRING
     },
-    address: {
+    last_name: {
       type: Sequelize.STRING
     },
-    publicKey: {
-      type: Sequelize.STRING
+    telegram_id: {
+      type: Sequelize.BIGINT
     },
-    chain: {
+    referral_id: {
       type: Sequelize.INTEGER
     },
-    walletStateInit: {
-      type: Sequelize.STRING(1000)
+    is_admin: {
+      type: Sequelize.BOOLEAN
+    },
+    balance: {
+      type: Sequelize.FLOAT
     },
   });
 };

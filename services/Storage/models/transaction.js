@@ -3,8 +3,14 @@ module.exports = (sequelize, Sequelize) => {
     type: {
       type: Sequelize.STRING
     },
+    reason: {
+      type: Sequelize.STRING
+    },
     amount: {
-      type: Sequelize.INTEGER
+      type: Sequelize.FLOAT
+    },
+    executed_at: {
+      type: Sequelize.DATE
     }
   });
 };

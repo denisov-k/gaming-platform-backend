@@ -1,5 +1,5 @@
 const jwt = require("jsonwebtoken");
-const Config = require("../config").data["auth"];
+const Config = require("../services/Config").data["auth"];
 
 identify = (req, res, next) => {
   let token = req.cookies["session"];
