@@ -32,40 +32,41 @@ build-docker-backend:
       fi
     - docker build --no-cache -t "$CI_REGISTRY_IMAGE${TAG}" .
     - docker push "$CI_REGISTRY_IMAGE${TAG}"
-# deploy:
-#   rules:
-#     - if: '$CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "prod"'
-#   tags:
-#     - docker
-#   image: alpine
-#   stage: deploy
-#   environment:
-#     name: dev
-#   before_script:
-#     - apk add openssh-client
-#     - eval $(ssh-agent -s)
-#     - chmod 400 "$SSH_KEY"
-#     - ssh-add "$SSH_KEY"
-#     - mkdir -p ~/.ssh
-#     - chmod 700 ~/.ssh
-#   script:
-#     - |
-#       if [[ "$CI_COMMIT_BRANCH" == "development" ]]; then
-#         HOST="$SSH_HOST_DEV"
-#         TAG=":development"
-#         DOCKER_COMPOSE="docker-compose.dev.yml"
-#         cp "$ENV_DEV" .env
-#         echo "Running on dev host with image tag = $TAG"
-#       elif [[ "$CI_COMMIT_BRANCH" == "prod" ]]; then
-#         HOST="$SSH_HOST_PROD"
-#         TAG=":prod"
-#         cp "$ENV_PROD" .env
-#         DOCKER_COMPOSE="docker-compose.prod.yml"
-#         echo "Running on prod host with image tag = $TAG"
-#       fi
-#     - scp -o StrictHostKeyChecking=no $DOCKER_COMPOSE deploy@"$HOST":/opt/gaming-platform-backend/$DOCKER_COMPOSE
-#     - scp -o StrictHostKeyChecking=no .env deploy@"$HOST":/opt/gaming-platform-backend/.env
-#     - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY"
-#     - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker pull $CI_REGISTRY_IMAGE${TAG}"
-#     - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker-compose -f /opt/gaming-platform-backend/$DOCKER_COMPOSE down"
-#     - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker-compose --env-file /opt/gaming-platform-backend/.env -f /opt/gaming-platform-backend/$DOCKER_COMPOSE up -d"
+deploy:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "prod"'
+  tags:
+    - docker
+  image: alpine
+  stage: deploy
+  environment:
+    name: dev
+  before_script:
+    - apk add openssh-client
+    - eval $(ssh-agent -s)
+    - chmod 400 "$SSH_KEY"
+    - ssh-add "$SSH_KEY"
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+  script:
+    - |
+      if [[ "$CI_COMMIT_BRANCH" == "development" ]]; then
+        HOST="$SSH_HOST_DEV"
+        TAG=":development"
+        DOCKER_COMPOSE="docker-compose.dev.yml"
+        cp "$ENV_DEV" .env
+        echo "Running on dev host with image tag = $TAG"
+      elif [[ "$CI_COMMIT_BRANCH" == "prod" ]]; then
+        HOST="$SSH_HOST_PROD"
+        TAG=":prod"
+        cp "$ENV_PROD" .env
+        DOCKER_COMPOSE="docker-compose.prod.yml"
+        echo "Running on prod host with image tag = $TAG"
+      fi
+    - scp -o StrictHostKeyChecking=no $DOCKER_COMPOSE deploy@"$HOST":/opt/gaming-platform-backend/$DOCKER_COMPOSE
+    - scp -o StrictHostKeyChecking=no .env deploy@"$HOST":/opt/gaming-platform-backend/.env
+    - scp -o StrictHostKeyChecking=no postgresql.conf deploy@"$HOST":/opt/gaming-platform-backend/postgresql.conf
+    - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY"
+    - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker pull $CI_REGISTRY_IMAGE${TAG}"
+    - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker-compose -f /opt/gaming-platform-backend/$DOCKER_COMPOSE down"
+    - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker-compose --env-file /opt/gaming-platform-backend/.env -f /opt/gaming-platform-backend/$DOCKER_COMPOSE up -d"

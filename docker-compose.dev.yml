@@ -2,7 +2,7 @@ version: "3.8"
 
 services:
   backend:
-    image: gitlab.cookies.games:5050/blabla
+    image: gitlab.cookies.games:5050/cookiesglobal/outsource-projects/pokerapp/gaming-platform-backend:development
     container_name: gaming-platform-backend
     working_dir: /app
     ports:
