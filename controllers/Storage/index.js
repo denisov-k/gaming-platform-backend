@@ -11,8 +11,6 @@ class StorageController {
 
   user = require('./user')(this)
   transaction = require('./transaction')(this)
-  match = require('./match')(this)
-  //wallet = require('./wallet')(this)
 }
 
 let storage = new StorageController(Config);

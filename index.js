@@ -27,7 +27,7 @@ const httpPort = normalizePort(Config['http']['port'] || process.env.PORT || '30
 app.use(authJwt.identify);
 
 app.use("/auth", require("./routes/auth"));
-app.use("/transactions", require("./routes/transactions"));
+app.use("/transactions", authJwt.verifyToken, require("./routes/transactions"));
 
 async function start() {
 

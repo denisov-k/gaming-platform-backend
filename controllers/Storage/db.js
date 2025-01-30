@@ -25,9 +25,7 @@ function sequelize(Config) {
   db.sequelize = sequelize;
 
   db.user = require("./user/model.js")(sequelize, Sequelize);
-  db.match = require("./match/model.js")(sequelize, Sequelize);
   db.transaction = require("./transaction/model.js")(sequelize, Sequelize);
-  //db.wallet = require("./wallet/model.js")(sequelize, Sequelize);
 
   db.transaction.belongsTo(db.user, {
     foreignKey: "user_id"

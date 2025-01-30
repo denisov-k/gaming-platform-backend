@@ -62,9 +62,8 @@ class AuthController {
     }
 
     let balance = await Storage.transaction.getTotal(userId);
-    let winsCount = await Storage.match.getTotal(userId);
 
-    res.json({ id: userId, name: user.name, wallet: user.wallet, balance, winsCount });
+    res.json({ id: userId, name: user.name, wallet: user.wallet, balance });
 
   }
 }

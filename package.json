@@ -1,9 +1,10 @@
 {
   "name": "gaming-platform",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "cross-env NODE_ENV=development node ./bin/www",
+    "start": "cross-env NODE_ENV=production node ./bin/www"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -13,7 +14,8 @@
     "express": "^4.19.2",
     "jsonwebtoken": "^9.0.2",
     "pg": "^8.11.3",
-    "sequelize": "^6.37.0"
+    "sequelize": "^6.37.0",
+    "swagger-ui-express": "^5.0.1"
   },
   "keywords": [],
   "author": "",
