@@ -1,0 +1,6 @@
+.gitignore
+.gitlab-ci.yml
+docker-compose.*
+Dockerfile
+postgresql.conf
+README.md
