@@ -1,9 +1,12 @@
 module.exports = (sequelize, Sequelize) => {
   return sequelize.define("users", {
-    first_name: {
+    name: {
       type: Sequelize.STRING
     },
-    last_name: {
+    email: {
+      type: Sequelize.STRING
+    },
+    password_hash: {
       type: Sequelize.STRING
     },
     telegram_id: {

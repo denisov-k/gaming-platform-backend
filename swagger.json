@@ -5,7 +5,7 @@
     "version": "1.0.0"
   },
   "paths": {
-    "/auth/sing_up": {
+    "/auth/sign_up": {
       "post": {
         "summary": "Sign up",
         "tags": ["Auth"],
@@ -39,7 +39,7 @@
         }
       }
     },
-    "/auth/login": {
+    "/auth/sign_in": {
       "post": {
         "summary": "Login",
         "tags": ["Auth"],
@@ -54,6 +54,37 @@
                     "type": "string"
                   },
                   "password": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/telegram": {
+      "post": {
+        "summary": "Sign up/in via telegram",
+        "tags": ["Auth"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tgData": {
                     "type": "string"
                   }
                 }
@@ -89,7 +120,7 @@
         }
       }
     },
-    "/auth/logout": {
+    "/auth/sign_out": {
       "post": {
         "summary": "Logout",
         "tags": ["Auth"],

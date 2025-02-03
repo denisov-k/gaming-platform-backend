@@ -4,7 +4,10 @@ const express = require('express');
 const app = express();
 const cors = require('cors');
 const cookieParser = require("cookie-parser");
-const { authJwt } = require("./middlewares");
+const { requireAuth } = require("./middleware");
+
+const swaggerUI = require("swagger-ui-express");
+const swaggerSpec = require("./swagger.json")
 
 const corsConfig = {
   origin: true,
@@ -24,10 +27,12 @@ const server = require('http').createServer(app);
 
 const httpPort = normalizePort(Config['http']['port'] || process.env.PORT || '3000');
 
-app.use(authJwt.identify);
-
 app.use("/auth", require("./routes/auth"));
-app.use("/transactions", authJwt.verifyToken, require("./routes/transactions"));
+app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(swaggerSpec));
+
+app.use(requireAuth);
+app.use("/transactions", require("./routes/transactions"));
+
 
 async function start() {
 

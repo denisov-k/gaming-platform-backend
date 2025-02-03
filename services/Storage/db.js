@@ -28,12 +28,20 @@ function sequelize(Config) {
   db.sequelize = sequelize;
 
   db.user = require("./models/user.js")(sequelize, Sequelize);
+  db.session = require("./models/session.js")(sequelize, Sequelize);
   db.transaction = require("./models/transaction.js")(sequelize, Sequelize);
 
   db.transaction.belongsTo(db.user, {
     foreignKey: "user_id"
   });
   db.user.hasMany(db.transaction, {
+    foreignKey: "user_id"
+  });
+
+  db.session.belongsTo(db.user, {
+    foreignKey: "user_id"
+  });
+  db.user.hasMany(db.session, {
     foreignKey: "user_id"
   });
 
