@@ -2,6 +2,7 @@ const Config = require('./services/Config').init();
 const Storage = require('./services/Storage');
 const express = require('express');
 const app = express();
+const listenWallet = require('./services/Wallet');
 const cors = require('cors');
 const cookieParser = require("cookie-parser");
 const { requireAuth } = require("./middleware");
@@ -43,6 +44,8 @@ async function start() {
     console.log('Socket-server started')
   });
 
+  listenWallet();
+  console.log('Transaction processing is activated')
 }
 
 start().then(() => {});

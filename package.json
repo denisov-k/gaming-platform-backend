@@ -1,6 +1,6 @@
 {
   "name": "gaming-platform",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "main": "index.js",
   "scripts": {
     "dev": "cross-env NODE_ENV=development node ./index",
@@ -17,6 +17,7 @@
     "pg": "^8.11.3",
     "sequelize": "^6.37.0",
     "swagger-ui-express": "^5.0.1",
+    "tonweb": "^0.0.66",
     "zod": "^3.24.1"
   },
   "keywords": [],

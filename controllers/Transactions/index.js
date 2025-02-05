@@ -5,8 +5,33 @@ const User = Storage.db.user;
 
 class TransactionsController {
 
+  async deposit(walletId, value, reasonData) {
+    const user = await User.findOne({
+      where: {
+        wallet_id: walletId
+      }
+    })
+
+    if (!user) {
+      console.error('Deposit error: No have user with specified wallet');
+      return;
+    }
+
+    await this.increase(user.id, value, 'deposit', reasonData, true);
+  }
+
+  async getLastDeposit(){
+    return await Transaction.findOne({
+      where: {
+        type: "increase",
+        reason: "deposit"
+      },
+      order: [[Sequelize.col("id"), "DESC"]],
+    });
+  }
+
   async getTransactions(userId) {
-    const transactions = await Storage.db.transaction.findAll({
+    const transactions = await Transaction.findAll({
       where: {
         user_id: userId,
         executed_at: {
@@ -26,24 +51,26 @@ class TransactionsController {
     return transactions.map(transaction => transaction);
   }
 
-  async increase(userId, amount, reason, executed, t) {
+  async increase(userId, amount, reason, reasonData, executed, t) {
     await Transaction.create({
       user_id: userId,
       amount,
       type: 'increase',
       reason,
+      reason_data: reasonData,
       executed_at: executed ? Date.now() : null
     }, {transaction: t});
 
     return this.updateUserBalance(userId, t);
   }
 
-  async decrease(userId, amount, reason, executed, t) {
+  async decrease(userId, amount, reason, reasonData, executed, t) {
     await Transaction.create({
       user_id: userId,
       amount,
       type: 'decrease',
       reason,
+      reason_data: reasonData,
       executed_at: executed ? Date.now() : null
     }, {transaction: t});
 

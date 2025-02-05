@@ -84,7 +84,8 @@ class AuthController {
       res.json({
         id: user.id,
         email: user.email,
-        name: user.name
+        name: user.name,
+        balance: user.balance
       })
     } catch (err) {
       console.error('Sign up error:', err)
@@ -150,7 +151,8 @@ class AuthController {
       res.json({
         id: user.id,
         email: user.email,
-        name: user.name
+        name: user.name,
+        balance: user.balance
       })
     } catch (err) {
       console.error('Sign in error:', err)
@@ -190,7 +192,8 @@ class AuthController {
       res.json({
         id: session.user.id,
         email: session.user.email,
-        name: session.user.name
+        name: session.user.name,
+        balance: session.user.balance
       })
     } catch (error) {
       console.error('Get current user error:', error)
@@ -269,8 +272,8 @@ async function createSessionAndSetCookie(req, res, user) {
   // Set cookie
   return res.cookie('session', token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    secure: true,
+    sameSite: 'None',
     expires: expiresAt
   })
 }

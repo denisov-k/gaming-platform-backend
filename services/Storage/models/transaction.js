@@ -6,6 +6,9 @@ module.exports = (sequelize, Sequelize) => {
     reason: {
       type: Sequelize.STRING
     },
+    reason_data: {
+      type: Sequelize.JSONB
+    },
     amount: {
       type: Sequelize.FLOAT
     },
