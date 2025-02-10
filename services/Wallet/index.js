@@ -1,36 +1,56 @@
 const Transactions = require('../../controllers/Transactions');
 const TonWeb = require('tonweb');
+const axios = require('axios');
 
 module.exports = function () {
 
-  const tonProvider = new TonWeb.HttpProvider('https://testnet.toncenter.com/api/v2/jsonRPC',
-    /*{apiKey: 'YOUR_TESTNET_TONCENTER_API_KEY'}*/);
-  const tonweb = new TonWeb(tonProvider);
+  async function getTransactions(account, limit, lt) {
+    const transport = axios.create();
+
+    return transport.get('https://testnet.toncenter.com/api/v3/transactions', {
+      params:
+        {
+          account,
+          limit,
+          offset: 0,
+          start_lt: lt,
+          sort: "desc"
+        }
+    }).then(res => res.data.transactions);
+  }
   const address = require('../../services/Config').data['ton']['publicKey'];
   const Address = TonWeb.utils.Address;
-
 
   async function checkTransactions() {
     let history = [];
     const lastDeposit = await Transactions.getLastDeposit();
 
     try {
-      history = await tonweb.getTransactions(address, 100, null, lastDeposit?.reason_data.hash, lastDeposit?.reason_data.lt);
+      if (lastDeposit)
+        history = await getTransactions(address, 100, lastDeposit.reason_data.lt);
+      else
+        //history = await tonweb.getTransactions(address, 100);
+        history = await getTransactions(address, 100);
     } catch (e) {
       console.log(e);
     }
+
+    history.pop();
 
     for (const transaction of history.reverse()) {
       if (!transaction.in_msg.source)
         continue;
 
       const value = Number(transaction.in_msg.value) / 1000000000;
-      const address = new Address(transaction.in_msg.source);
-      const walletId = address.toString(true, true, false, true);
-      const { lt, hash } = transaction.transaction_id;
+      const address = transaction.in_msg.source.toLowerCase();
+      const reason = {
+          lt: transaction.lt,
+          hash: transaction.hash,
+          source: address
+        };
 
       if (value > 0)
-        await Transactions.deposit(walletId, value, { lt, hash });
+        await Transactions.deposit(address, value, reason);
     }
 
     setTimeout(checkTransactions, 5000);

@@ -1,15 +1,22 @@
 {
   "storage": {
-    "host": "",
+    "host": "gaming-platform-db",
     "port": "6432",
-    "db": "",
+    "db": "gaming-platform",
     "user": "admin",
-    "password": ""
+    "password": "kNzrChVaFDsf749Wd5gL6B"
   },
   "http": {
     "port": 3000
   },
   "auth": {
-    "secret": ""
+    "secret": "M6rBvNxRpUTkQY854yEasq"
+  },
+  "telegram": {
+    "secret": "7613946742:AAGUwjnVn15-bwWaA06d85ZkM8YJTpHb1_Q"
+  },
+  "ton": {
+    "publicKey": "",
+    "secretKey": ""
   }
 }

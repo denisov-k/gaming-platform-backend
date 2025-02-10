@@ -1,31 +1,41 @@
 let router = require("express").Router();
 const Transactions = require("../controllers/Transactions");
 
-/*router.post("/deposit", (req, res) => {
-  if (!req.body.boc) return res.status(400).send({ error: "Missing boc value" });
+router.post("/connect_wallet", (req, res) => {
+  return Transactions.connectWallet(req.body.address, req.body.chain,
+    req.body.publicKey, req.body.walletStateInit, req.user.id)
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(400).send({ message: err.message });
+    });
+})
 
-  return Transactions.deposit(req.body.boc)
+router.post("/withdraw", (req, res) => {
+  if (!req.body.value || typeof req.body.value !== "number")
+    return res.status(500).send({ message: 'Missing or incorrect value' });
+
+  return Transactions.withdraw(req.user.id, req.body.value)
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(400).send({ message: err.message });
+    });
+})
+
+router.post("/transfer", (req, res) => {
+  return Transactions.transfer(req.user.id, req.body.target, req.body.value)
     .then(result => {
       res.status(200).send(result);
     })
     .catch(err => {
       res.status(500).send({ message: err.message });
     });
-})*/
-
-router.post("connect_wallet", (req, res) => {
-
 })
 
-router.post("withdraw", (req, res) => {
-
-})
-
-router.post("transfer", (req, res) => {
-
-})
-
-router.get("history", (req, res) => {
+router.get("/history", (req, res) => {
   return Transactions.getTransactions(req.user.id)
     .then(result => {
       res.status(200).send(result);

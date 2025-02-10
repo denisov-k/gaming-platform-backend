@@ -29,10 +29,11 @@ const server = require('http').createServer(app);
 const httpPort = normalizePort(Config['http']['port'] || process.env.PORT || '3000');
 
 app.use("/auth", require("./routes/auth"));
+app.use("/api", require("./routes/api"));
 app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(swaggerSpec));
 
-app.use(requireAuth);
-app.use("/transactions", require("./routes/transactions"));
+app.use("/transactions", requireAuth, require("./routes/transactions"));
+app.use("/admin", requireAuth, require("./routes/admin"));
 
 
 async function start() {

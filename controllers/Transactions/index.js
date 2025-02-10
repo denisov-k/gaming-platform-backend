@@ -1,23 +1,68 @@
-const {Op, Sequelize} = require("sequelize");
+const {Sequelize} = require("sequelize");
+const Config = require('../../services/Config').data['ton'];
 const Storage = require("../../services/Storage");
 const Transaction = Storage.db.transaction;
 const User = Storage.db.user;
+const Wallet = Storage.db.wallet;
+
+const { TonClient, WalletContractV4, internal } = require("@ton/ton");
 
 class TransactionsController {
 
-  async deposit(walletId, value, reasonData) {
-    const user = await User.findOne({
+  async connectWallet(address, chain, publicKey, walletStateInit, userId) {
+    const wallet = {
+      address: address.toLowerCase(),
+      chain, publicKey,
+      walletStateInit,
+      user_id: userId
+    };
+    await Storage.db.wallet.create(wallet)
+    return true;
+  }
+
+  async execute(id) {
+    const transaction = await Transaction.findOne({
       where: {
-        wallet_id: walletId
+        id: id
       }
     })
 
-    if (!user) {
-      console.error('Deposit error: No have user with specified wallet');
+    transaction.executed_at = new Date();
+    transaction.save();
+
+    if (transaction.type === 'decrease' && transaction.reason === 'withdraw') {
+
+    }
+
+  }
+
+  async withdraw(userId, value) {
+    const user = await User.findOne({
+      where: {
+        id: userId
+      }
+    })
+
+    if (user.balance < value) {
+      throw new Error('The balance is insufficient');
+    }
+
+    await this.decrease(user.id, value, 'withdraw', { wallet_id: user.wallet_id }, false);
+  }
+
+  async deposit(address, value, reasonData) {
+    const wallet = await Wallet.findOne({
+      where: {
+        address: address
+      }
+    })
+
+    if (!wallet) {
+      console.error('No have specified wallet');
       return;
     }
 
-    await this.increase(user.id, value, 'deposit', reasonData, true);
+    await this.increase(wallet.user_id, value, 'deposit', reasonData, true);
   }
 
   async getLastDeposit(){
@@ -30,25 +75,43 @@ class TransactionsController {
     });
   }
 
-  async getTransactions(userId) {
-    const transactions = await Transaction.findAll({
+  async transfer(from, to, value) {
+    const userSource = await User.findOne({
       where: {
-        user_id: userId,
-        executed_at: {
-          [Op.not]: null
-        }
-      },
-      attributes: [
-        'reason',
-        'type',
-        [Sequelize.fn('SUM', Sequelize.col('amount')), 'amount'],
-        'executed_at',
-      ],
-      group: ['type', 'executed_at', 'reason'],
-      order: [[Sequelize.col("executed_at"), "DESC"]],
+        id: from
+      }
     });
 
-    return transactions.map(transaction => transaction);
+    if (userSource.balance < value)
+      throw new Error('User balance is insufficient');
+
+    const userDestination = await User.findOne({
+      where: {
+        id: to
+      }
+    });
+
+    if (userDestination.id === userSource.id)
+      throw new Error('The recipient and the sender are the same');
+
+    if (!userDestination)
+      throw new Error('The recipient does not exist');
+
+    // TODO: Sync requests
+    await this.decrease(from, value, 'transfer', { destination: to }, true);
+    await this.increase(to, value, 'transfer', { source: from }, true);
+  }
+
+  async getTransactions(userId) {
+    return await Transaction.findAll({
+      where: {
+        user_id: userId
+      }
+    });
+  }
+
+  async getAllTransactions() {
+    return await Transaction.findAll();
   }
 
   async increase(userId, amount, reason, reasonData, executed, t) {
@@ -78,18 +141,24 @@ class TransactionsController {
   }
 
   updateUserBalance(userId, t) {
-    const executed = Storage.db.transaction.findAll({
+    return Storage.db.transaction.findAll({
       where: {
         user_id: userId,
-        executed_at: {
-          [Op.not]: null
-        }
       },
       lock: false, transaction: t
     }).then((transactions) => {
+
       return transactions.reduce((accum, transaction) => {
-        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
+
+        if (transaction.type === 'increase' && transaction.executed_at !== null)
+          return accum + transaction.amount;
+
+        if (transaction.type === 'decrease')
+          return accum - transaction.amount;
+
+        return accum;
       }, 0)
+
     }).then(async (balance) => {
       await Storage.db.user.update({
         balance: balance
@@ -100,34 +169,49 @@ class TransactionsController {
         lock: false, transaction: t
       });
       return balance;
-    })
-
-    const nonExecuted = Storage.db.transaction.findAll({
-      where: {
-        user_id: userId,
-        executed_at: {
-          [Op.is]: null
-        }
-      },
-      lock: false, transaction: t
-    }).then((transactions) => {
-      return transactions.reduce((accum, transaction) => {
-        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
-      }, 0)
-    }).then(async (unclaimedBalance) => {
-      await Storage.db.user.update({
-        unclaimed_balance: unclaimedBalance
-      }, {
-        where: {
-          id: userId
-        },
-        lock: false, transaction: t
-      });
-      return unclaimedBalance;
-    })
-
-    return Promise.all([executed, nonExecuted]);
+    });
   }
+}
+
+async function sendTon(to, value) {
+  // open wallet v4 (notice the correct wallet version here)
+  const wallet = WalletContractV4.create({ publicKey: Config.publicKey, workchain: 0 });
+
+  // initialize ton rpc client on testnet
+  const endpoint = await getHttpEndpoint({ network: "testnet" });
+  const client = new TonClient({ endpoint });
+
+  // make sure wallet is deployed
+  if (!await client.isContractDeployed(wallet.address)) {
+    return console.log("wallet is not deployed");
+  }
+
+  const walletContract = client.open(wallet);
+  const seqno = await walletContract.getSeqno();
+  await walletContract.sendTransfer({
+    secretKey: Config.secretKey,
+    seqno: seqno,
+    messages: [
+      internal({
+        to: to,
+        value: value, // 0.05 TON
+        body: "", // optional comment
+        bounce: false,
+      })
+    ]
+  });
+
+  // wait until confirmed
+  let currentSeqno = seqno;
+  while (currentSeqno == seqno) {
+    console.log("waiting for transaction to confirm...");
+    await sleep(1500);
+    currentSeqno = await walletContract.getSeqno();
+  }
+  console.log("transaction confirmed!");
+}
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 let Transactions = new TransactionsController();

@@ -1,6 +1,7 @@
 const Storage = require("../../services/Storage");
 const User = Storage.db.user;
 const Session = Storage.db.session;
+const Wallet = Storage.db.wallet;
 
 //const Config = require('../../services/Config').data['auth'];
 const tgSecret = require('../../services/Config').data['telegram']['secret'];
@@ -189,11 +190,18 @@ class AuthController {
         return
       }
 
+      const wallet = await Wallet.findOne({
+        where: {
+          user_id: session.user.id
+        }
+      })
+
       res.json({
         id: session.user.id,
         email: session.user.email,
         name: session.user.name,
-        balance: session.user.balance
+        balance: session.user.balance,
+        wallet
       })
     } catch (error) {
       console.error('Get current user error:', error)

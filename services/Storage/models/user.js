@@ -20,9 +20,6 @@ module.exports = (sequelize, Sequelize) => {
     },
     balance: {
       type: Sequelize.FLOAT
-    },
-    wallet_id: {
-      type: Sequelize.STRING
     }
   });
 };
