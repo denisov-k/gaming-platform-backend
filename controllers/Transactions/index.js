@@ -211,9 +211,9 @@ async function sendTon(to, value) {
   const client = new TonClient({ endpoint });
 
   // make sure wallet is deployed
-  if (!await client.isContractDeployed(wallet.address)) {
+  /*if (!await client.isContractDeployed(wallet.address)) {
     return console.log("wallet is not deployed");
-  }
+  }*/
 
   const walletContract = client.open(wallet);
   const seqno = await walletContract.getSeqno();
@@ -223,7 +223,7 @@ async function sendTon(to, value) {
     messages: [
       internal({
         to: to,
-        value: value, // 0.05 TON
+        value: value * 1000000000,
         body: "", // optional comment
         bounce: false,
       })
