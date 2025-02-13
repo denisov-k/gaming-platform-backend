@@ -12,6 +12,16 @@ router.post("/connect_wallet", (req, res) => {
     });
 })
 
+router.post("/deposit", (req, res) => {
+  return Transactions.getWalletForDeposit()
+    .then(result => {
+      res.status(200).send({ wallet: result });
+    })
+    .catch(err => {
+      res.status(400).send({ message: err.message });
+    });
+})
+
 router.post("/withdraw", (req, res) => {
   if (!req.body.value || typeof req.body.value !== "number")
     return res.status(500).send({ message: 'Missing or incorrect value' });

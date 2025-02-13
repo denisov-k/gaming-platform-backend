@@ -5,6 +5,8 @@ const Transaction = Storage.db.transaction;
 const User = Storage.db.user;
 const Wallet = Storage.db.wallet;
 
+const { mnemonicToWalletKey } = require("@ton/crypto");
+const { getHttpEndpoint } = require("@orbs-network/ton-access");
 const { TonClient, WalletContractV4, internal } = require("@ton/ton");
 
 class TransactionsController {
@@ -20,6 +22,14 @@ class TransactionsController {
     return true;
   }
 
+  async getWalletForDeposit() {
+    const mnemonic = require('../../services/Config').data['ton']['mnemonic'];
+    const key = await mnemonicToWalletKey(mnemonic.split(" "));
+    const wallet = WalletContractV4.create({ publicKey: key.publicKey, workchain: 0 });
+
+    return wallet.address.toString();
+  }
+
   async execute(id) {
     const transaction = await Transaction.findOne({
       where: {
@@ -27,13 +37,20 @@ class TransactionsController {
       }
     })
 
-    transaction.executed_at = new Date();
-    transaction.save();
-
     if (transaction.type === 'decrease' && transaction.reason === 'withdraw') {
+      const wallet = await Wallet.findOne({
+        where: {
+          id: transaction.reason_data.wallet_id
+        }
+      })
+      if (!wallet)
+        throw new Error(`Wallet with id ${transaction.wallet_id} is not exist`);
 
+      await sendTon(wallet.address, transaction.amount);
     }
 
+    transaction.executed_at = new Date();
+    transaction.save();
   }
 
   async withdraw(userId, value) {
@@ -47,7 +64,17 @@ class TransactionsController {
       throw new Error('The balance is insufficient');
     }
 
-    await this.decrease(user.id, value, 'withdraw', { wallet_id: user.wallet_id }, false);
+    const wallet = await Wallet.findOne({
+      where: {
+        user_id: userId
+      }
+    })
+
+    if (!wallet) {
+      throw new Error("User hasn't connected wallet");
+    }
+
+    await this.decrease(user.id, value, 'withdraw', { wallet_id: wallet.id }, false);
   }
 
   async deposit(address, value, reasonData) {
@@ -175,7 +202,9 @@ class TransactionsController {
 
 async function sendTon(to, value) {
   // open wallet v4 (notice the correct wallet version here)
-  const wallet = WalletContractV4.create({ publicKey: Config.publicKey, workchain: 0 });
+  const mnemonic = Config.mnemonic;
+  const key = await mnemonicToWalletKey(mnemonic.split(" "));
+  const wallet = WalletContractV4.create({ publicKey: key.publicKey, workchain: 0 });
 
   // initialize ton rpc client on testnet
   const endpoint = await getHttpEndpoint({ network: "testnet" });
@@ -189,7 +218,7 @@ async function sendTon(to, value) {
   const walletContract = client.open(wallet);
   const seqno = await walletContract.getSeqno();
   await walletContract.sendTransfer({
-    secretKey: Config.secretKey,
+    secretKey: key.secretKey,
     seqno: seqno,
     messages: [
       internal({
@@ -203,7 +232,7 @@ async function sendTon(to, value) {
 
   // wait until confirmed
   let currentSeqno = seqno;
-  while (currentSeqno == seqno) {
+  while (currentSeqno === seqno) {
     console.log("waiting for transaction to confirm...");
     await sleep(1500);
     currentSeqno = await walletContract.getSeqno();

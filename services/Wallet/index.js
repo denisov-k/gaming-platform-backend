@@ -1,8 +1,9 @@
 const Transactions = require('../../controllers/Transactions');
-const TonWeb = require('tonweb');
 const axios = require('axios');
+const {mnemonicToWalletKey} = require("@ton/crypto");
+const { WalletContractV4 } = require("@ton/ton");
 
-module.exports = function () {
+module.exports = async function () {
 
   async function getTransactions(account, limit, lt) {
     const transport = axios.create();
@@ -18,8 +19,8 @@ module.exports = function () {
         }
     }).then(res => res.data.transactions);
   }
-  const address = require('../../services/Config').data['ton']['publicKey'];
-  const Address = TonWeb.utils.Address;
+
+  const address = await Transactions.getWalletForDeposit();
 
   async function checkTransactions() {
     let history = [];
@@ -44,10 +45,10 @@ module.exports = function () {
       const value = Number(transaction.in_msg.value) / 1000000000;
       const address = transaction.in_msg.source.toLowerCase();
       const reason = {
-          lt: transaction.lt,
-          hash: transaction.hash,
-          source: address
-        };
+        lt: transaction.lt,
+        hash: transaction.hash,
+        source: address
+      };
 
       if (value > 0)
         await Transactions.deposit(address, value, reason);

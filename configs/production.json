@@ -9,14 +9,13 @@
   "http": {
     "port": 3000
   },
-  "auth": {
+  "api": {
     "secret": "M6rBvNxRpUTkQY854yEasq"
   },
   "telegram": {
     "secret": "7613946742:AAGUwjnVn15-bwWaA06d85ZkM8YJTpHb1_Q"
   },
   "ton": {
-    "publicKey": "",
-    "secretKey": ""
+    "mnemonic": "tennis predict panther cost atom pretty differ unfold judge during today boss rifle element consider venue mule invest annual trip carry shy bike hunt"
   }
 }

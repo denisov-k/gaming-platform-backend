@@ -21,6 +21,12 @@
                   },
                   "password": {
                     "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "referralId": {
+                    "type": "number"
                   }
                 }
               }
@@ -156,6 +162,46 @@
       "get": {
         "summary": "Transactions history",
         "tags": ["Transactions"],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transactions/connect_wallet": {
+      "post": {
+        "summary": "Connect TON wallet",
+        "tags": ["Transactions"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "chain": {
+                    "type": "number"
+                  },
+                  "publicKey": {
+                    "type": "string"
+                  },
+                  "walletStateInit": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
