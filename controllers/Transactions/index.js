@@ -46,7 +46,12 @@ class TransactionsController {
       if (!wallet)
         throw new Error(`Wallet with id ${transaction.wallet_id} is not exist`);
 
-      await sendTon(wallet.address, transaction.amount);
+      try {
+        await sendTon(wallet.address, transaction.amount);
+      } catch (err) {
+        console.error(err);
+        throw err;
+      }
     }
 
     transaction.executed_at = new Date();
