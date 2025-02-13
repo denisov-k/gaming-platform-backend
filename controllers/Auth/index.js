@@ -193,7 +193,10 @@ class AuthController {
       const wallet = await Wallet.findOne({
         where: {
           user_id: session.user.id
-        }
+        },
+        order: [
+          ['id', 'DESC']
+        ]
       })
 
       res.json({
