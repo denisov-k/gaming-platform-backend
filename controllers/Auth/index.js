@@ -201,6 +201,7 @@ class AuthController {
         email: session.user.email,
         name: session.user.name,
         balance: session.user.balance,
+        token: token,
         wallet
       })
     } catch (error) {

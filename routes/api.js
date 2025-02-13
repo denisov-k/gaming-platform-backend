@@ -1,9 +1,21 @@
 let router = require("express").Router();
-const Transactions = require("../controllers/Transactions");
+const Storage = require("../services/Storage");
+const Config = require('../services/Config').data['api'];
 
-router.get("/identify", (req, res) => {
+/*router.use((req, res, next) => {
+  if (req.body.secret)
+})*/
+
+router.get("/identify", async(req, res) => {
   console.log(req.body);
-  res.send('ok');
+
+  const user = await Storage.db.user.findOne({
+    where: {
+      id: 1
+    }
+  })
+
+  res.send(user);
 })
 
 router.post("/transaction", (req, res) => {
