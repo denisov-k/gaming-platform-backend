@@ -7,7 +7,7 @@ const Wallet = Storage.db.wallet;
 
 const { mnemonicToWalletKey } = require("@ton/crypto");
 const { getHttpEndpoint } = require("@orbs-network/ton-access");
-const { TonClient, WalletContractV4, internal } = require("@ton/ton");
+const { TonClient, WalletContractV3R2, internal } = require("@ton/ton");
 
 class TransactionsController {
 
@@ -25,9 +25,9 @@ class TransactionsController {
   async getWalletForDeposit() {
     const mnemonic = require('../../services/Config').data['ton']['mnemonic'];
     const key = await mnemonicToWalletKey(mnemonic.split(" "));
-    const wallet = WalletContractV4.create({ publicKey: key.publicKey, workchain: 0 });
+    const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
 
-    return wallet.address.toString();
+    return wallet.address.toString({ bounceable: false, testOnly: true, urlSafe: false });
   }
 
   async execute(id) {
@@ -204,7 +204,7 @@ async function sendTon(to, value) {
   // open wallet v4 (notice the correct wallet version here)
   const mnemonic = Config.mnemonic;
   const key = await mnemonicToWalletKey(mnemonic.split(" "));
-  const wallet = WalletContractV4.create({ publicKey: key.publicKey, workchain: 0 });
+  const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
 
   // initialize ton rpc client on testnet
   const endpoint = await getHttpEndpoint({ network: "testnet" });

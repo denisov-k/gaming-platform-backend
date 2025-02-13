@@ -1,7 +1,5 @@
 const Transactions = require('../../controllers/Transactions');
 const axios = require('axios');
-const {mnemonicToWalletKey} = require("@ton/crypto");
-const { WalletContractV4 } = require("@ton/ton");
 
 module.exports = async function () {
 
