@@ -12,6 +12,20 @@ const { TonClient, WalletContractV3R2, internal } = require("@ton/ton");
 class TransactionsController {
 
   async connectWallet(address, chain, publicKey, walletStateInit, userId) {
+
+    const existingWallet = await Wallet.findOne({
+      where: {
+        address: address.toLowerCase(),
+      }
+    })
+
+    if (existingWallet)
+      if (existingWallet.user_id !== userId)
+        throw new Error('Wallet is already using')
+      else
+        return true;
+
+
     const wallet = {
       address: address.toLowerCase(),
       chain, publicKey,
