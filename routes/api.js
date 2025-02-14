@@ -15,7 +15,13 @@ router.get("/identify", async(req, res) => {
     }
   })
 
-  res.send(user);
+  const result = {
+    id: user.id,
+    name: user.name,
+    email: user.email
+  }
+
+  res.send(result);
 })
 
 router.post("/transaction", (req, res) => {
