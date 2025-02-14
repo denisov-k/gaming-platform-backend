@@ -31,8 +31,8 @@ build-docker-backend:
         echo "Running on prod branch: tag = 'prod'"
       elif [[ "$CI_COMMIT_BRANCH" == "stage" ]]; then
         TAG=":stage"
-        cp "$ENV_PROD" .env
-        echo "Running on prod branch: tag = 'stage'"
+        cp "$ENV_DEV" .env
+        echo "Running on stage branch: tag = 'stage'"
       fi
     - docker build --no-cache -t "$CI_REGISTRY_IMAGE${TAG}" .
     - docker push "$CI_REGISTRY_IMAGE${TAG}"
