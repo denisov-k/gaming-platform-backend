@@ -10,7 +10,7 @@ stages:
 
 build-docker-backend:
   rules:
-    - if: '$CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "prod"'
+    - if: '$CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "stage" || $CI_COMMIT_BRANCH == "prod"'
   tags:
     - docker
   image: docker:latest
@@ -29,12 +29,16 @@ build-docker-backend:
         TAG=":prod"
         cp "$ENV_PROD" .env
         echo "Running on prod branch: tag = 'prod'"
+      elif [[ "$CI_COMMIT_BRANCH" == "stage" ]]; then
+        TAG=":stage"
+        cp "$ENV_PROD" .env
+        echo "Running on prod branch: tag = 'stage'"
       fi
     - docker build --no-cache -t "$CI_REGISTRY_IMAGE${TAG}" .
     - docker push "$CI_REGISTRY_IMAGE${TAG}"
 deploy:
   rules:
-    - if: '$CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "prod"'
+    - if: '$CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "stage" || $CI_COMMIT_BRANCH == "prod"'
   tags:
     - docker
   image: alpine
@@ -62,11 +66,17 @@ deploy:
         cp "$ENV_PROD" .env
         DOCKER_COMPOSE="docker-compose.prod.yml"
         echo "Running on prod host with image tag = $TAG"
+      elif [[ "$CI_COMMIT_BRANCH" == "stage" ]]; then
+        HOST="$SSH_HOST_DEV"
+        TAG=":stage"
+        cp "$ENV_DEV" .env
+        DOCKER_COMPOSE="docker-compose.stage.yml"
+        echo "Running on dev host with image tag = $TAG"
       fi
     - scp -o StrictHostKeyChecking=no $DOCKER_COMPOSE deploy@"$HOST":/opt/gaming-platform-backend/$DOCKER_COMPOSE
     - scp -o StrictHostKeyChecking=no .env deploy@"$HOST":/opt/gaming-platform-backend/.env
     - scp -o StrictHostKeyChecking=no postgresql.conf deploy@"$HOST":/opt/gaming-platform-backend/postgresql.conf
     - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "echo $CI_REGISTRY_PASSWORD | docker login -u $CI_REGISTRY_USER --password-stdin $CI_REGISTRY"
     - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker pull $CI_REGISTRY_IMAGE${TAG}"
-    - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker-compose -f /opt/gaming-platform-backend/$DOCKER_COMPOSE down"
+    - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker-compose --env-file /opt/gaming-platform-backend/.env -f /opt/gaming-platform-backend/$DOCKER_COMPOSE down"
     - ssh -o StrictHostKeyChecking=no deploy@"$HOST" "docker-compose --env-file /opt/gaming-platform-backend/.env -f /opt/gaming-platform-backend/$DOCKER_COMPOSE up -d"
