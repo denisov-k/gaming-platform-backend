@@ -205,7 +205,7 @@ class AuthController {
         id: session.user.id,
         email: session.user.email,
         name: session.user.name,
-        balance: session.user.balance,
+        balance: session.user.balance || 0,
         token: token,
         wallet
       })
