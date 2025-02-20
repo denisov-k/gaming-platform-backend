@@ -19,7 +19,8 @@ module.exports = (sequelize, Sequelize) => {
       type: Sequelize.BOOLEAN
     },
     balance: {
-      type: Sequelize.FLOAT
+      type: Sequelize.FLOAT,
+      defaultValue: 0
     }
   });
 };

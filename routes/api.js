@@ -30,7 +30,7 @@ router.get("/identify", async(req, res) => {
     id: user.id,
     name: user.name,
     email: user.email,
-    balance: user.balance
+    balance: user.balance || 0
   }
 
   res.send(result);

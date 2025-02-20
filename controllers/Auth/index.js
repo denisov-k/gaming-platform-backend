@@ -3,6 +3,8 @@ const User = Storage.db.user;
 const Session = Storage.db.session;
 const Wallet = Storage.db.wallet;
 
+const Transactions = require("../Transactions");
+
 //const Config = require('../../services/Config').data['auth'];
 const tgSecret = require('../../services/Config').data['telegram']['secret'];
 
@@ -73,7 +75,7 @@ class AuthController {
       const passwordHash = await bcrypt.hash(password, salt)
 
       // Create user
-      const user = await User.create({
+      const user = await createUser({
         email,
         password_hash: passwordHash,
         name,
@@ -235,7 +237,7 @@ class AuthController {
         }
       }) || {};
 
-      user = await User.create({
+      user = await createUser({
         telegram_id: tgUser.id,
         name: `${tgUser.first_name} ${tgUser.last_name}`,
         referral_id: referral.id
@@ -267,6 +269,14 @@ class AuthController {
       res.status(500).json({ error: 'Failed to sign out' })
     }
   }
+}
+
+async function createUser(data) {
+  const user = await User.create(data);
+
+  await Transactions.increase(user.id, 100, 'registration', {}, true);
+
+  return user;
 }
 
 async function createSessionAndSetCookie(req, res, user) {
