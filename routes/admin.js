@@ -1,6 +1,28 @@
 let router = require("express").Router();
 const Transactions = require("../controllers/Transactions");
 
+router.post("/transactions", (req, res) => {
+  const { id, value, reason, type } = req.body;
+
+  if (!id)
+    return res.status(500).send({ message: 'Missing id' });
+
+  let transaction;
+
+  if (type === 'increase')
+    transaction = Transactions.increase(id, value, reason, {}, true)
+  else if (type === 'decrease')
+    transaction = Transactions.decrease(id, value, reason, {}, true);
+
+  return transaction
+    .then(result => {
+      res.status(200).send({ balance: result });
+    })
+    .catch(err => {
+      res.status(500).send({ message: err.message });
+    });
+})
+
 router.post("/transactions/execute", (req, res) => {
   if (!req.body.id)
     return res.status(500).send({ message: 'Missing id' });
