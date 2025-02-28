@@ -27,8 +27,8 @@ class APIController {
 
     const result = {
       id: user.id,
-      name: user.name,
-      email: user.email,
+      name: user.name || "",
+      email: user.email || "",
       balance: user.balance || 0
     }
 
