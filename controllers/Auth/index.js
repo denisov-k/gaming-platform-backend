@@ -274,7 +274,7 @@ class AuthController {
 async function createUser(data) {
   const user = await User.create(data);
 
-  await Transactions.increase(user.id, 100, 'registration', {}, true);
+  await Transactions.increase(user.id, 100000, 'registration', {}, true);
 
   return user;
 }
