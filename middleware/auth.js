@@ -23,7 +23,7 @@ const requireAuth = async (req, res, next) => {
     }
 
     if (session.expires_at < new Date()) {
-      await Session.destroy({ where: { id: session.id } })
+      // await Session.destroy({ where: { id: session.id } })
       res.clearCookie('session')
       res.status(401).json({ error: 'Session expired' })
       return

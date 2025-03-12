@@ -145,9 +145,9 @@ class AuthController {
         return
       }
 
-      await Session.destroy({
+      /*await Session.destroy({
         where: { user_id: user.id }
-      });
+      });*/
 
       await createSessionAndSetCookie(req, res, user);
 
@@ -258,9 +258,9 @@ class AuthController {
     try {
       const token = req.cookies.session
       if (token) {
-        await Session.destroy({
+        /*await Session.destroy({
           where: { token }
-        })
+        })*/
         res.clearCookie('session')
       }
       res.json({ message: 'Signed out successfully' })
