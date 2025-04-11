@@ -49,7 +49,7 @@ function sequelize(Config) {
   db.wallet.belongsTo(db.user, {
     foreignKey: "user_id"
   });
-  db.user.hasOne(db.session, {
+  db.user.hasOne(db.wallet, {
     foreignKey: "user_id"
   });
 

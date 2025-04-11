@@ -13,6 +13,7 @@ const { randomBytes } = require('crypto');
 const { validate } = require('@tma.js/init-data-node');
 
 const { z, ZodError } = require('zod');
+const {Sequelize} = require("sequelize");
 
 const signUpSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -149,6 +150,20 @@ class AuthController {
         where: { user_id: user.id }
       });*/
 
+      await Session.update(
+        {
+          expires_at: new Date(),
+        },
+        {
+          where: {
+            user_id: user.id,
+            expires_at: {
+              [Sequelize.Op.gt]: Sequelize.literal('NOW()'),
+            }
+          }
+        }
+      )
+
       await createSessionAndSetCookie(req, res, user);
 
       res.json({
@@ -261,6 +276,15 @@ class AuthController {
         /*await Session.destroy({
           where: { token }
         })*/
+        await Session.update(
+          {
+            expires_at: new Date(),
+          },
+          {
+            where: { token }
+          }
+        )
+
         res.clearCookie('session')
       }
       res.json({ message: 'Signed out successfully' })
