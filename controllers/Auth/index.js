@@ -25,8 +25,7 @@ const signUpSchema = z.object({
     .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
     .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
     .regex(/[0-9]/, 'Password must contain at least one number'),
-  name: z.string().optional(),
-  referralId: z.number().optional(),
+  name: z.string().optional()
 })
 
 const signInSchema = z.object({

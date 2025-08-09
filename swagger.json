@@ -161,7 +161,7 @@
         }
       }
     },
-    "/refs/collect": {
+    "/refs/info": {
       "get": {
         "summary": "Collect info",
         "tags": ["Refers"],
@@ -197,6 +197,16 @@
       "get": {
         "summary": "Links list",
         "tags": ["Refers"],
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",

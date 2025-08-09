@@ -35,6 +35,9 @@ class RefferalsController {
       return {
         id: item.id,
         name: item.name,
+        role_id: item.role_id,
+        rakeback: item.rakeback,
+        limit: item.limit
       }
     });
   }
@@ -52,14 +55,12 @@ class RefferalsController {
   }
 
   async createLink(userId, rakeback, commission, reusable) {
-    const link = await ReffererLink.create({
+    return await ReffererLink.create({
       user_id: userId,
       reusable,
       rakeback,
       commission
     });
-
-    return btoa(link.id);
   }
 
 }

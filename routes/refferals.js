@@ -35,7 +35,7 @@ router.post("/create", (req, res) => {
 
   return Refferals.createLink(req.user.id, rakeback, commission, reusable)
     .then(result => {
-      res.status(200).send({ hash: result });
+      res.status(200).send({ link: result });
     })
     .catch(err => {
       res.status(400).send({ message: err.message });
