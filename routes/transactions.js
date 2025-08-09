@@ -26,7 +26,7 @@ router.post("/withdraw", (req, res) => {
   if (!req.body.value || typeof req.body.value !== "number")
     return res.status(500).send({ message: 'Missing or incorrect value' });
 
-  return Transactions.withdraw(req.user.id, req.body.value)
+  return Transactions.withdrawRequest(req.user.id, req.body.value)
     .then(result => {
       res.status(200).send(result);
     })

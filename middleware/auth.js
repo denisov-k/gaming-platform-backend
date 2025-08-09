@@ -32,6 +32,7 @@ const requireAuth = async (req, res, next) => {
     req.user = {
       id: session.user.id,
       email: session.user.email,
+      role_id: session.user.role_id
       //name: session.user.name
     }
 

@@ -39,6 +39,7 @@ class APIController {
     console.log(req.body);
 
     const { token, type, value } = req.body;
+    let result;
 
     if (!token)
       return res.status(500).send({ message: 'Missing token value' });
@@ -65,12 +66,27 @@ class APIController {
     if (!user)
       return res.status(500).send({ message: 'User not found' });
 
-    let result;
-
     if (['return', 'win'].includes(type))
       result = await Transactions.increase(user.id, value, type, {}, true);
     else if (['purchase'].includes(type))
       result = await Transactions.decrease(user.id, value, type, {}, true);
+    else if (type === 'rake') {
+
+      const referrer = await Storage.db.user.findOne({
+        where: {
+          id: user.referrer_id
+        }
+      });
+
+      const rakeback = value / 100 * referrer.rakeback;
+      const remainder = value - rakeback;
+
+      const rake = await Transactions.increase(
+        1, remainder, 'rake', { source: user.id }, true);
+      await Transactions.increase(
+        referrer.id, rakeback, 'rakeback', { source: user.id, rake_id: rake.id }, false);
+
+    }
     else
       return res.status(500).send({ message: 'Incorrect type' });
 

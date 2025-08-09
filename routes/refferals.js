@@ -1,0 +1,56 @@
+let router = require("express").Router();
+const { checkSchema } = require('express-validator');
+const Refferals = require("../controllers/Refferals");
+const Transactions = require("../controllers/Transactions");
+
+router.get("/links", (req, res) => {
+  return Refferals.getLinksList(req.user.id)
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(400).send({ message: err.message });
+    });
+})
+
+router.get("/list", (req, res) => {
+  return Refferals.getReferralsList(req.user.id)
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(400).send({ message: err.message });
+    });
+})
+
+router.post("/create", (req, res) => {
+
+  checkSchema({
+    reusable: { isBoolean: true },
+    rakeback: { isNumeric: true },
+    commission: { isNumeric: true },
+  })
+
+  const { rakeback, commission, reusable } = req.body;
+
+  return Refferals.createLink(req.user.id, rakeback, commission, reusable)
+    .then(result => {
+      res.status(200).send({ hash: result });
+    })
+    .catch(err => {
+      res.status(400).send({ message: err.message });
+    });
+})
+
+
+router.post("/collect", (req, res) => {
+  return Transactions.collect(req.user.id)
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(500).send({ message: err.message });
+    });
+})
+
+module.exports = router;

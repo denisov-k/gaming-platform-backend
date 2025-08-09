@@ -1,4 +1,4 @@
-const {Sequelize} = require("sequelize");
+const {Op, Sequelize} = require("sequelize");
 const Config = require('../../services/Config').data['ton'];
 const Storage = require("../../services/Storage");
 const Transaction = Storage.db.transaction;
@@ -52,27 +52,14 @@ class TransactionsController {
     })
 
     if (transaction.type === 'decrease' && transaction.reason === 'withdraw') {
-      const wallet = await Wallet.findOne({
-        where: {
-          id: transaction.reason_data.wallet_id
-        }
-      })
-      if (!wallet)
-        throw new Error(`Wallet with id ${transaction.wallet_id} is not exist`);
-
-      try {
-        await sendTon(wallet.address, transaction.amount);
-      } catch (err) {
-        console.error(err);
-        throw err;
-      }
+      await this.withdraw(transaction);
     }
 
     transaction.executed_at = new Date();
     transaction.save();
   }
 
-  async withdraw(userId, value) {
+  async withdrawRequest() {
     const user = await User.findOne({
       where: {
         id: userId
@@ -94,6 +81,23 @@ class TransactionsController {
     }
 
     await this.decrease(user.id, value, 'withdraw', { wallet_id: wallet.id }, false);
+  }
+
+  async withdraw(transaction) {
+    const wallet = await Wallet.findOne({
+      where: {
+        id: transaction.reason_data.wallet_id
+      }
+    })
+    if (!wallet)
+      throw new Error(`Wallet with id ${transaction.wallet_id} is not exist`);
+
+    try {
+      await sendTon(wallet.address, transaction.amount);
+    } catch (err) {
+      console.error(err);
+      throw err;
+    }
   }
 
   async deposit(address, value, reasonData) {
@@ -186,25 +190,37 @@ class TransactionsController {
     return this.updateUserBalance(userId, t);
   }
 
+  async collect(userId) {
+    await Storage.db.transaction.update(
+      {
+        executed_at: Date.now()
+      },
+      {
+        where: {
+          user_id: userId,
+          executed_at: {
+            [Op.is]: null
+          }
+        }
+      }
+    )
+
+    return this.updateUserBalance(userId);
+  }
+
   updateUserBalance(userId, t) {
-    return Storage.db.transaction.findAll({
+    const executed = Storage.db.transaction.findAll({
       where: {
         user_id: userId,
+        executed_at: {
+          [Op.not]: null
+        }
       },
       lock: false, transaction: t
     }).then((transactions) => {
-
       return transactions.reduce((accum, transaction) => {
-
-        if (transaction.type === 'increase' && transaction.executed_at !== null)
-          return accum + transaction.amount;
-
-        if (transaction.type === 'decrease')
-          return accum - transaction.amount;
-
-        return accum;
+        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
       }, 0)
-
     }).then(async (balance) => {
       await Storage.db.user.update({
         balance: balance
@@ -215,7 +231,33 @@ class TransactionsController {
         lock: false, transaction: t
       });
       return balance;
-    });
+    })
+
+    const nonExecuted = Storage.db.transaction.findAll({
+      where: {
+        user_id: userId,
+        executed_at: {
+          [Op.is]: null
+        }
+      },
+      lock: false, transaction: t
+    }).then((transactions) => {
+      return transactions.reduce((accum, transaction) => {
+        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
+      }, 0)
+    }).then(async (unclaimedBalance) => {
+      await Storage.db.user.update({
+        unclaimed_balance: unclaimedBalance
+      }, {
+        where: {
+          id: userId
+        },
+        lock: false, transaction: t
+      });
+      return unclaimedBalance;
+    })
+
+    return Promise.all([executed, nonExecuted]);
   }
 }
 

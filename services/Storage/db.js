@@ -28,9 +28,18 @@ function sequelize(Config) {
   db.sequelize = sequelize;
 
   db.user = require("./models/user.js")(sequelize, Sequelize);
+  db.role = require("./models/role.js")(sequelize, Sequelize);
   db.session = require("./models/session.js")(sequelize, Sequelize);
   db.transaction = require("./models/transaction.js")(sequelize, Sequelize);
   db.wallet = require("./models/wallet.js")(sequelize, Sequelize);
+  db.referrerLink = require("./models/referrerLink.js")(sequelize, Sequelize);
+
+  db.role.belongsTo(db.user, {
+    foreignKey: "role_id"
+  });
+  db.user.hasOne(db.role, {
+    foreignKey: "role_id"
+  });
 
   db.transaction.belongsTo(db.user, {
     foreignKey: "user_id"
@@ -50,6 +59,13 @@ function sequelize(Config) {
     foreignKey: "user_id"
   });
   db.user.hasOne(db.wallet, {
+    foreignKey: "user_id"
+  });
+
+  db.referrerLink.belongsTo(db.user, {
+    foreignKey: "user_id"
+  });
+  db.user.hasMany(db.referrerLink, {
     foreignKey: "user_id"
   });
 

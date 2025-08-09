@@ -12,15 +12,24 @@ module.exports = (sequelize, Sequelize) => {
     telegram_id: {
       type: Sequelize.BIGINT
     },
-    referral_id: {
+    referrer_id: {
       type: Sequelize.INTEGER
-    },
-    is_admin: {
-      type: Sequelize.BOOLEAN
     },
     balance: {
       type: Sequelize.FLOAT,
       defaultValue: 0
-    }
+    },
+    unclaimed_balance: {
+      type: Sequelize.FLOAT,
+      defaultValue: 0
+    },
+    rakeback: {
+      type: Sequelize.INTEGER,
+      defaultValue: 0
+    },
+    limit: {
+      type: Sequelize.INTEGER,
+      defaultValue: 0
+    },
   });
 };

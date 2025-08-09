@@ -33,6 +33,7 @@ app.use("/api", require("./routes/api"));
 app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(swaggerSpec));
 
 app.use("/transactions", requireAuth, require("./routes/transactions"));
+app.use("/refs", requireAuth, require("./routes/refferals"));
 app.use("/admin", requireAuth, require("./routes/admin"));
 
 

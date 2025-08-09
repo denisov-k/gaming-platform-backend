@@ -2,6 +2,8 @@ const Storage = require("../../services/Storage");
 const User = Storage.db.user;
 const Session = Storage.db.session;
 const Wallet = Storage.db.wallet;
+const Role = Storage.db.role;
+const ReferrerLink = Storage.db.referrerLink;
 
 const Transactions = require("../Transactions");
 
@@ -48,7 +50,7 @@ class AuthController {
         return
       }
 
-      const { email, password, name, referralId } = result.data
+      const { email, password, name, referrerId, referrerHash } = result.data
 
       // Validate input
       if (!email || !password) {
@@ -65,11 +67,23 @@ class AuthController {
         return res.status(400).json({ error: 'Email already registered' })
       }
 
-      let referral = await User.findOne({
-        where: {
-          id: referralId || 1
-        }
-      }) || {};
+      let referrer = {};
+      let referrerLink = {};
+      let roleId = 1;
+
+      if (referrerHash)
+        referrerLink = getReferrerLinkByHash(referrerHash);
+
+      if (referrerLink)
+        referrer = getReferrerById(referrerLink.user_id)
+      else
+        referrer = getReferrerById(referrerId);
+
+
+      // const referrerRole = getRoleById(referrer.role_id);
+      if (referrerLink.type === 'agent')
+        roleId = 4;
+
 
       // Hash password
       const salt = await bcrypt.genSalt(10)
@@ -80,7 +94,8 @@ class AuthController {
         email,
         password_hash: passwordHash,
         name,
-        referral_id: referral.id
+        referrer_id: referrer.id,
+        role_id: roleId
       })
 
       await createSessionAndSetCookie(req, res, user);
@@ -170,7 +185,8 @@ class AuthController {
         id: user.id,
         email: user.email,
         name: user.name,
-        balance: user.balance
+        balance: user.balance,
+        role_id: user.role_id
       })
     } catch (err) {
       console.error('Sign in error:', err)
@@ -220,7 +236,9 @@ class AuthController {
         id: session.user.id,
         email: session.user.email,
         name: session.user.name,
+        role_id: session.user.role_id,
         balance: session.user.balance || 0,
+        unclaimed_balance: session.user.unclaimed_balance || 0,
         token: token,
         wallet
       })
@@ -244,6 +262,8 @@ class AuthController {
         telegram_id: tgUser.id
       }
     });
+
+    let referrerId = tgData['start_param'] || 1;
 
     if (!user) {
       let referral = await User.findOne({
@@ -301,6 +321,32 @@ async function createUser(data) {
   await Transactions.increase(user.id, 100000, 'registration', {}, true);
 
   return user;
+}
+
+async function getReferrerById(id = 1) {
+  return await User.findOne({
+    where: {
+      id
+    }
+  }) || {};
+}
+
+async function getRoleById(id) {
+  return await Role.findOne({
+    where: {
+      id
+    }
+  }) || {};
+}
+
+async function getReferrerLinkByHash(hash) {
+  const referrerLinkId = atob(hash);
+
+  return await ReferralLink.findOne({
+    where: {
+      id: referrerLinkId
+    }
+  });
 }
 
 async function createSessionAndSetCookie(req, res, user) {

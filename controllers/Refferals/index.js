@@ -1,0 +1,57 @@
+const {Sequelize, Op} = require("sequelize");
+const Storage = require("../../services/Storage");
+const User = Storage.db.user;
+const RefferalLink = Storage.db.referralLink;
+
+class RefferalsController {
+
+  async getLinksList(userId) {
+    const list = await RefferalLink.findAll()
+
+    return list;
+  }
+
+  async getReferralsList(userId) {
+    const list = await User.findAll({
+      where: {
+        referrer_id: userId
+      }
+    })
+
+    return list.map(item => {
+      return {
+        id: item.id,
+        name: item.name,
+      }
+    });
+  }
+
+  async activateLink(id) {
+    const link = await RefferalLink.findOne({
+      where: {
+        id
+      }
+    })
+
+    link.activations = link.activations + 1;
+
+    link.save();
+  }
+
+  async createLink(userId, rakeback, commission, reusable) {
+    const link = await RefferalLink.create({
+      user_id: userId,
+      reusable,
+      rakeback,
+      commission
+    });
+
+    return btoa(link.id);
+  }
+
+}
+
+
+let Refferals = new RefferalsController();
+
+module.exports = Refferals;

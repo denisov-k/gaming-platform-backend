@@ -25,8 +25,11 @@
                   "name": {
                     "type": "string"
                   },
-                  "referralId": {
+                  "referrerId": {
                     "type": "number"
+                  },
+                  "referrerHash": {
+                    "type": "string"
                   }
                 }
               }
@@ -146,6 +149,120 @@
       "post": {
         "summary": "Account recovery",
         "tags": ["Auth"],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refs/collect": {
+      "get": {
+        "summary": "Collect info",
+        "tags": ["Refers"],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refs/referrals": {
+      "get": {
+        "summary": "Referrals list",
+        "tags": ["Refers"],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refs/links": {
+      "get": {
+        "summary": "Links list",
+        "tags": ["Refers"],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refs/create": {
+      "post": {
+        "summary": "Create link",
+        "tags": ["Refers"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reusable": {
+                    "type": "boolean"
+                  },
+                  "rakeback": {
+                    "type": "number"
+                  },
+                  "commission": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refs/collect": {
+      "post": {
+        "summary": "Collect rakeback",
+        "tags": ["Refers"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
