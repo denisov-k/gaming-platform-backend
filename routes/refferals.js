@@ -13,7 +13,7 @@ router.get("/links", (req, res) => {
     });
 })
 
-router.get("/list", (req, res) => {
+router.get("/referrals", (req, res) => {
   return Refferals.getReferralsList(req.user.id)
     .then(result => {
       res.status(200).send(result);
