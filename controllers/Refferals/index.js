@@ -54,12 +54,13 @@ class RefferalsController {
     link.save();
   }
 
-  async createLink(userId, rakeback, commission, reusable) {
+  async createLink(userId, rakeback, commission, reusable, type) {
     return await ReffererLink.create({
       user_id: userId,
       reusable,
       rakeback,
-      commission
+      commission,
+      type
     });
   }
 

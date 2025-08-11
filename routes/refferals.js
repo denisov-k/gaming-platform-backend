@@ -31,9 +31,9 @@ router.post("/create", (req, res) => {
     commission: { isNumeric: true },
   })
 
-  const { rakeback, commission, reusable } = req.body;
+  const { rakeback, commission, reusable, type } = req.body;
 
-  return Refferals.createLink(req.user.id, rakeback, commission, reusable)
+  return Refferals.createLink(req.user.id, rakeback, commission, reusable, type)
     .then(result => {
       res.status(200).send({ link: result });
     })

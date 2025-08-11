@@ -238,6 +238,9 @@
                   },
                   "commission": {
                     "type": "number"
+                  },
+                  "type": {
+                    "type": "string"
                   }
                 }
               }

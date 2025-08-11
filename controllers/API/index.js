@@ -78,13 +78,15 @@ class APIController {
         }
       });
 
-      const rakeback = value / 100 * referrer.rakeback;
+      const rakebackPrc = referrer ? referrer.rakeback : 0;
+      const rakeback = value / 100 * rakebackPrc;
       const remainder = value - rakeback;
 
       const rake = await Transactions.increase(
         1, remainder, 'rake', { source: user.id }, true);
-      await Transactions.increase(
-        referrer.id, rakeback, 'rakeback', { source: user.id, rake_id: rake.id }, false);
+      if (referrer)
+        await Transactions.increase(
+          referrer.id, rakeback, 'rakeback', { source: user.id, rake_id: rake.id }, false);
 
     }
     else
