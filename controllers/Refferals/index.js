@@ -5,10 +5,11 @@ const ReffererLink = Storage.db.referrerLink;
 
 class RefferalsController {
 
-  async getLinksList(userId) {
+  async getLinksList(userId, type = 'player') {
     const list = await ReffererLink.findAll({
       where: {
-        user_id: userId
+        user_id: userId,
+        type
       }
     })
 

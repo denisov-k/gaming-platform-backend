@@ -4,7 +4,7 @@ const Refferals = require("../controllers/Refferals");
 const Transactions = require("../controllers/Transactions");
 
 router.get("/links", (req, res) => {
-  return Refferals.getLinksList(req.user.id)
+  return Refferals.getLinksList(req.user.id, req.query.type)
     .then(result => {
       res.status(200).send(result);
     })
@@ -14,7 +14,7 @@ router.get("/links", (req, res) => {
 })
 
 router.get("/referrals", (req, res) => {
-  return Refferals.getReferralsList(req.user.id)
+  return Refferals.getReferralsList(req.user.id, req.query.type)
     .then(result => {
       res.status(200).send(result);
     })
