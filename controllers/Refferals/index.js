@@ -36,9 +36,10 @@ class RefferalsController {
       return {
         id: item.id,
         name: item.name,
-        role_id: item.role_id,
+        role: item.role_id,
         rakeback: item.rakeback,
-        limit: item.limit
+        limit: item.limit,
+        earnings: 1000,
       }
     });
   }

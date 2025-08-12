@@ -25,7 +25,9 @@ const signUpSchema = z.object({
     .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
     .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
     .regex(/[0-9]/, 'Password must contain at least one number'),
-  name: z.string().optional()
+  name: z.string().optional(),
+  referrerId: z.string().optional().nullable(),
+  referrerLinkId: z.string().optional().nullable(),
 })
 
 const signInSchema = z.object({
@@ -49,7 +51,7 @@ class AuthController {
         return
       }
 
-      const { email, password, name, referrerId, referrerHash } = result.data
+      const { email, password, name, referrerId, referrerLinkId } = result.data
 
       // Validate input
       if (!email || !password) {
@@ -69,14 +71,20 @@ class AuthController {
       let referrer = {};
       let referrerLink = {};
       let roleId = 1;
+      let rakeback = 0;
+      let rakebackLimit = 0;
 
-      if (referrerHash)
-        referrerLink = getReferrerLinkByHash(referrerHash);
 
-      if (referrerLink)
-        referrer = getReferrerById(referrerLink.user_id)
+      if (referrerLinkId)
+        referrerLink = await getReferrerLinkById(referrerLinkId);
+
+      if (referrerLink) {
+        referrer = await getReferrerById(referrerLink.user_id)
+        rakeback = referrerLink.rakeback
+        rakebackLimit = referrerLink.commission
+      }
       else
-        referrer = getReferrerById(referrerId);
+        referrer = await getReferrerById(referrerId);
 
 
       // const referrerRole = getRoleById(referrer.role_id);
@@ -94,8 +102,16 @@ class AuthController {
         password_hash: passwordHash,
         name,
         referrer_id: referrer.id,
-        role_id: roleId
+        role_id: roleId,
+        rakeback,
+        limit: rakebackLimit
       })
+
+      if (referrerLink.id) {
+        referrerLink.activations = referrerLink.activations + 1;
+
+        referrerLink.save();
+      }
 
       await createSessionAndSetCookie(req, res, user);
 
@@ -338,12 +354,10 @@ async function getRoleById(id) {
   }) || {};
 }
 
-async function getReferrerLinkByHash(hash) {
-  const referrerLinkId = atob(hash);
-
-  return await ReferralLink.findOne({
+async function getReferrerLinkById(id) {
+  return await ReferrerLink.findOne({
     where: {
-      id: referrerLinkId
+      id
     }
   });
 }

@@ -208,6 +208,24 @@ class TransactionsController {
     return this.updateUserBalance(userId);
   }
 
+  async getStats(userId) {
+    const uncollectedList = await Transaction.findAll(
+      {
+        where: {
+          user_id: userId,
+          executed_at: {
+            [Op.is]: null
+          }
+        }
+      }
+    );
+
+    const uncollectedTotal = uncollectedList.reduce((accum, item) => accum + item, 0);
+    const lastCollection = '15.03.2026';
+
+    return { uncollectedTotal, lastCollection }
+  }
+
   updateUserBalance(userId, t) {
     const executed = Storage.db.transaction.findAll({
       where: {

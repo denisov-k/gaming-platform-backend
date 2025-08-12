@@ -34,10 +34,10 @@ function sequelize(Config) {
   db.wallet = require("./models/wallet.js")(sequelize, Sequelize);
   db.referrerLink = require("./models/referrerLink.js")(sequelize, Sequelize);
 
-  db.role.belongsTo(db.user, {
+  db.user.belongsTo(db.role, {
     foreignKey: "role_id"
   });
-  db.user.hasOne(db.role, {
+  db.role.hasMany(db.user, {
     foreignKey: "role_id"
   });
 

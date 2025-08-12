@@ -161,9 +161,9 @@
         }
       }
     },
-    "/refs/info": {
+    "/refs/stats": {
       "get": {
-        "summary": "Collect info",
+        "summary": "User's ref stats",
         "tags": ["Refers"],
         "responses": {
           "200": {

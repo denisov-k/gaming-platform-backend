@@ -23,6 +23,16 @@ router.get("/referrals", (req, res) => {
     });
 })
 
+router.get("/stats", (req, res) => {
+  return Transactions.getStats(req.user.id)
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(400).send({ message: err.message });
+    });
+})
+
 router.post("/create", (req, res) => {
 
   checkSchema({
