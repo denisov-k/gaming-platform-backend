@@ -79,6 +79,9 @@ class AuthController {
         referrerLink = await getReferrerLinkById(referrerLinkId);
 
       if (referrerLink) {
+        if (!referrerLink.reusable && referrerLink.activations >= 1)
+          return res.status(400).json({ error: 'Referral link already used' });
+
         referrer = await getReferrerById(referrerLink.user_id)
         rakeback = referrerLink.rakeback
         rakebackLimit = referrerLink.commission
@@ -161,7 +164,8 @@ class AuthController {
 
       // Find user
       const user = await User.findOne({
-        where: { email }
+        where: { email },
+        include: Role
       })
 
       if (!user) {
@@ -201,7 +205,7 @@ class AuthController {
         email: user.email,
         name: user.name,
         balance: user.balance,
-        role_id: user.role_id
+        role: user.role.name
       })
     } catch (err) {
       console.error('Sign in error:', err)
@@ -229,7 +233,7 @@ class AuthController {
 
       const session = await Session.findOne({
         where: { token },
-        include: { model: User }
+        include: { model: User, include: Role }
       })
 
       if (!session || session.expiresAt < new Date()) {
@@ -251,7 +255,7 @@ class AuthController {
         id: session.user.id,
         email: session.user.email,
         name: session.user.name,
-        role_id: session.user.role_id,
+        role: session.user.role.name,
         balance: session.user.balance || 0,
         unclaimed_balance: session.user.unclaimed_balance || 0,
         token: token,

@@ -59,7 +59,7 @@ class TransactionsController {
     transaction.save();
   }
 
-  async withdrawRequest() {
+  async withdrawRequest(userId, value) {
     const user = await User.findOne({
       where: {
         id: userId
@@ -209,10 +209,25 @@ class TransactionsController {
   }
 
   async getStats(userId) {
+    const collectedList = Storage.db.transaction.findAll({
+      where: {
+        user_id: userId,
+        reason: {
+          [Op.or]: ['rake, agency']
+        },
+        executed_at: {
+          [Op.not]: null
+        }
+      }
+    })
+
     const uncollectedList = await Transaction.findAll(
       {
         where: {
           user_id: userId,
+          reason: {
+            [Op.or]: ['rake, agency']
+          },
           executed_at: {
             [Op.is]: null
           }
@@ -220,8 +235,8 @@ class TransactionsController {
       }
     );
 
-    const uncollectedTotal = uncollectedList.reduce((accum, item) => accum + item, 0);
-    const lastCollection = '15.03.2026';
+    const uncollectedTotal = uncollectedList.reduce((accum, item) => accum + item.amount, 0);
+    const lastCollection = collectedList[0] ? collectedList[0].executed_at : '15.03.2026';
 
     return { uncollectedTotal, lastCollection }
   }

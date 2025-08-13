@@ -29,7 +29,8 @@ class APIController {
       id: user.id,
       name: user.name || "",
       email: user.email || "",
-      balance: user.balance || 0
+      balance: user.balance || 0,
+      role: user.role_id
     }
 
     res.send(result);
