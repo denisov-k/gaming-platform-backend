@@ -28,8 +28,8 @@
                   "referrerId": {
                     "type": "number"
                   },
-                  "referrerHash": {
-                    "type": "string"
+                  "referrerLinkId": {
+                    "type": "number"
                   }
                 }
               }

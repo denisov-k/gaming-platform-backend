@@ -256,6 +256,8 @@ class AuthController {
         email: session.user.email,
         name: session.user.name,
         role: session.user.role.name,
+        rakeback: session.user.rakeback,
+        agency: session.user.agency,
         balance: session.user.balance || 0,
         unclaimed_balance: session.user.unclaimed_balance || 0,
         token: token,

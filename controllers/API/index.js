@@ -80,15 +80,35 @@ class APIController {
       });
 
       const rakebackPrc = referrer ? referrer.rakeback : 0;
-      const rakeback = value / 100 * rakebackPrc;
+      let agencyPrc = 0;
+      let agency = 0;
+
+      if (referrer.referrer_id) {
+        const agent = await Storage.db.user.findOne({
+          where: {
+            id: referrer.referrer_id
+          },
+          include: Storage.db.role
+        });
+        if (agent.role.name === 'superagent')
+          agencyPrc = agent.agency;
+      }
+
+      let rakeback = value / 100 * rakebackPrc;
       const remainder = value - rakeback;
+      if (agencyPrc) {
+        agency = rakeback / 100 * agencyPrc;
+        rakeback = rakeback - agency;
+      }
 
       const rake = await Transactions.increase(
         1, remainder, 'rake', { source: user.id }, true);
       if (referrer)
         await Transactions.increase(
           referrer.id, rakeback, 'rakeback', { source: user.id, rake_id: rake.id }, false);
-
+      if (agencyPrc)
+        await Transactions.increase(
+          referrer.referrer_id, agency, 'agency', { source: user.id, rake_id: rake.id }, false);
     }
     else
       return res.status(500).send({ message: 'Incorrect type' });

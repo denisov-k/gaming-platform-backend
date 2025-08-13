@@ -1,6 +1,6 @@
 {
   "name": "gaming-platform",
-  "version": "0.0.26",
+  "version": "0.0.27",
   "main": "index.js",
   "scripts": {
     "dev": "cross-env NODE_ENV=development node ./index",
