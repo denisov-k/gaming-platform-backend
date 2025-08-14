@@ -585,6 +585,55 @@
         }
       }
     },
+    "/admin/users/update": {
+      "post": {
+        "summary": "Update user data",
+        "tags": ["Admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "user_id": {
+                    "type": "number"
+                  },
+                  "role_id": {
+                    "type": "number"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "referrer_id": {
+                    "type": "number"
+                  },
+                  "rakeback": {
+                    "type": "number"
+                  },
+                  "agency": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/transactions/history": {
       "get": {
         "summary": "Get transactions history of specified user",

@@ -38,22 +38,10 @@ class RefferalsController {
         name: item.name,
         role: item.role_id,
         rakeback: item.rakeback,
-        limit: item.limit,
+        agency: item.agency,
         earnings: 1000,
       }
     });
-  }
-
-  async activateLink(id) {
-    const link = await ReffererLink.findOne({
-      where: {
-        id
-      }
-    })
-
-    link.activations = link.activations + 1;
-
-    link.save();
   }
 
   async createLink(userId, rakeback, commission, reusable, type) {

@@ -1,5 +1,6 @@
 let router = require("express").Router();
 const Transactions = require("../controllers/Transactions");
+const Users = require("../controllers/Users");
 
 router.post("/transactions", (req, res) => {
   const { id, value, reason, type } = req.body;
@@ -39,6 +40,17 @@ router.post("/transactions/execute", (req, res) => {
 
 router.get("/transactions/history", (req, res) => {
   return Transactions.getAllTransactions()
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(500).send({ message: err.message });
+    });
+})
+
+router.post("/users/update", (req, res) => {
+  return Users.update(req.body.user_id, req.body.name, req.body.password,
+    req.body.referrer_id, req.body.rakeback, req.body.agency, req.body.role_id)
     .then(result => {
       res.status(200).send(result);
     })
