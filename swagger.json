@@ -634,6 +634,40 @@
         }
       }
     },
+    "/admin/users/list": {
+      "get": {
+        "summary": "Get users list",
+        "tags": ["Admin"],
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/transactions/history": {
       "get": {
         "summary": "Get transactions history of specified user",

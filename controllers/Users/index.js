@@ -5,6 +5,10 @@ const Role = Storage.db.role;
 
 class UsersController {
 
+  async getList(offset, limit) {
+    return await User.findAll();
+  }
+
   async update(userId, name, password, referrerId, rakeback, agency, roleId) {
     const user = await User.findOne({
       where: {

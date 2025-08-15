@@ -48,6 +48,17 @@ router.get("/transactions/history", (req, res) => {
     });
 })
 
+
+router.get("/users/list", (req, res) => {
+  return Users.getList(req.query.offset, req.query.limit)
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(500).send({ message: err.message });
+    });
+})
+
 router.post("/users/update", (req, res) => {
   return Users.update(req.body.user_id, req.body.name, req.body.password,
     req.body.referrer_id, req.body.rakeback, req.body.agency, req.body.role_id)
