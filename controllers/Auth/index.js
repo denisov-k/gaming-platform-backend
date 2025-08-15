@@ -78,7 +78,7 @@ class AuthController {
       if (referrerLinkId)
         referrerLink = await getReferrerLinkById(referrerLinkId);
 
-      if (referrerLink) {
+      if (referrerLink.id) {
         if (!referrerLink.reusable && referrerLink.activations >= 1)
           return res.status(400).json({ error: 'Referral link already used' });
 
