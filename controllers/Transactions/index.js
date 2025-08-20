@@ -213,7 +213,7 @@ class TransactionsController {
       where: {
         user_id: userId,
         reason: {
-          [Op.or]: ['rake, agency']
+          [Op.or]: ['rakeback, agency']
         },
         executed_at: {
           [Op.not]: null
@@ -226,7 +226,7 @@ class TransactionsController {
         where: {
           user_id: userId,
           reason: {
-            [Op.or]: ['rake, agency']
+            [Op.or]: ['rakeback, agency']
           },
           executed_at: {
             [Op.is]: null

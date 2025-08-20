@@ -35,10 +35,13 @@ class RefferalsController {
 
     const mappedList = [];
 
-    for (const referral in list) {
+    for (const referral of list) {
       const userTransactions = await Transaction.findAll({
         where: {
-          user_id: referral.id
+          user_id: userId,
+          reason_data: {
+            source: referral.id,
+          }
         }
       })
 
