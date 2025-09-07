@@ -1,6 +1,6 @@
 {
   "storage": {
-    "host": "localhost",
+    "host": "5.35.125.173",
     "port": "6432",
     "db": "platform-db",
     "user": "admin",
