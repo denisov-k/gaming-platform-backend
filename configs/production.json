@@ -1,10 +1,10 @@
 {
   "storage": {
-    "host": "gaming-platform-db",
-    "port": "5432",
-    "db": "gaming-platform",
+    "host": "127.0.0.1",
+    "port": "6432",
+    "db": "platform-db",
     "user": "admin",
-    "password": "kNzrChVaFDsf749Wd5gL6B"
+    "password": "PvCcYKJVEy8FHqpS4nWz9d"
   },
   "http": {
     "port": 3000
@@ -13,7 +13,7 @@
     "secret": "M6rBvNxRpUTkQY854yEasq"
   },
   "telegram": {
-    "secret": "7613946742:AAGUwjnVn15-bwWaA06d85ZkM8YJTpHb1_Q"
+    "secret": "8256633839:AAGBBPznviANmJvWn3AaGmhWqxLbsjDPJaQ"
   },
   "ton": {
     "mnemonic": "tennis predict panther cost atom pretty differ unfold judge during today boss rifle element consider venue mule invest annual trip carry shy bike hunt"
