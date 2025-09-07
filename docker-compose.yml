@@ -32,6 +32,8 @@ services:
           memory: 4G
     networks:
       - postgres
+
+
   backend:
     build:
       context: .
