@@ -284,21 +284,50 @@ class AuthController {
       }
     });
 
+    let referrerLinkId = tgData['start_param'] || 1;
     let referrerId = tgData['start_param'] || 1;
 
-    if (!user) {
-      let referral = await User.findOne({
-        where: {
-          id: tgData['start_param'] || 1
-        }
-      }) || {};
+    let referrer = {};
+    let referrerLink = {};
+    let roleId = 1;
+    let rakeback = 0;
+    let rakebackLimit = 0;
 
+
+    if (referrerLinkId)
+      referrerLink = await getReferrerLinkById(referrerLinkId);
+
+    if (referrerLink?.id) {
+      if (!referrerLink.reusable && referrerLink.activations >= 1)
+        return res.status(400).json({ error: 'Referral link already used' });
+
+      referrer = await getReferrerById(referrerLink.user_id)
+      rakeback = referrerLink.rakeback
+      rakebackLimit = referrerLink.commission
+    }
+    else
+      referrer = await getReferrerById(referrerId);
+
+
+    // const referrerRole = getRoleById(referrer.role_id);
+    if (referrerLink?.type === 'agent')
+      roleId = 4;
+
+    if (!user) {
       user = await createUser({
         telegram_id: tgUser.id,
         name: `${tgUser.first_name} ${tgUser.last_name}`,
-        referral_id: referral.id
+        referrer_id: referrer.id,
+        role_id: roleId,
+        rakeback,
+        limit: rakebackLimit
       })
 
+      if (referrerLink?.id) {
+        referrerLink.activations = referrerLink.activations + 1;
+
+        referrerLink.save();
+      }
     }
 
     await createSessionAndSetCookie(req, res, user);
