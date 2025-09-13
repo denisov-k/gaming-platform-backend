@@ -169,22 +169,30 @@ class AuthController {
       })
 
       if (!user) {
-        res.status(401).json({ error: 'Invalid credentials' })
+        res.status(401).json({ error: 'User with the specified email does not exist' })
         return
       }
 
-      // Verify password
-      const isValid = await bcrypt.compare(password, user.password_hash)
-      if (!isValid) {
-        res.status(401).json({ error: 'Invalid credentials' })
-        return
+      if (!user.password_hash) {
+        // Hash password
+        const salt = await bcrypt.genSalt(10)
+        user.password_hash = await bcrypt.hash(password, salt);
+
+        user.save();
+      } else {
+        // Verify password
+        const isValid = await bcrypt.compare(password, user.password_hash)
+        if (!isValid) {
+          res.status(401).json({ error: 'Invalid credentials' })
+          return
+        }
       }
 
       /*await Session.destroy({
         where: { user_id: user.id }
       });*/
 
-      await Session.update(
+      /*await Session.update(
         {
           expires_at: new Date(),
         },
@@ -196,7 +204,7 @@ class AuthController {
             }
           }
         }
-      )
+      )*/
 
       await createSessionAndSetCookie(req, res, user);
 
@@ -368,7 +376,7 @@ class AuthController {
 async function createUser(data) {
   const user = await User.create(data);
 
-  await Transactions.increase(user.id, 100000, 'registration', {}, true);
+  await Transactions.increase(user.id, 999999, 'registration', {}, true);
 
   return user;
 }

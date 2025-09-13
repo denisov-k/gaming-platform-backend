@@ -13,7 +13,7 @@ const swaggerSpec = require("./swagger.json")
 const corsConfig = {
   origin: true,
   credentials: true,
-  exposedHeaders: ['set-cookie']
+  exposedHeaders: ['set-cookie'],
 };
 
 app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);

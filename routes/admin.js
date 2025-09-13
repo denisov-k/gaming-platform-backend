@@ -70,4 +70,14 @@ router.post("/users/update", (req, res) => {
     });
 })
 
+/*router.post("/reset", (req, res) => {
+  return Users.update()
+    .then(result => {
+      res.status(200).send(result);
+    })
+    .catch(err => {
+      res.status(500).send({ message: err.message });
+    });
+})*/
+
 module.exports = router;

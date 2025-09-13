@@ -1,5 +1,5 @@
-const requireAuth = require("./auth");
+const { requireAuth, requireAdmin } = require("./auth");
 
 module.exports = {
-  requireAuth,
+  requireAuth, requireAdmin
 };

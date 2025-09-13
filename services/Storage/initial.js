@@ -1,5 +1,7 @@
 async function initial() {
   const Role = this.role;
+  const Task = this.task;
+  const User = this.user;
 
   Role.create({
     id: 1,
@@ -22,8 +24,6 @@ async function initial() {
     name: "superagent"
   });
 
-  const Task = this.task;
-
   await Task.create({
     name: "Subscribe on Telegram",
     link: "https://t.me/",
@@ -42,6 +42,13 @@ async function initial() {
     reward: 20,
     type: 'x'
   });
+
+  await User.create({
+    name: "admin",
+    email: "admin@admin.com",
+    role_id: 3
+  });
+
 }
 
 module.exports = initial;
