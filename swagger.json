@@ -743,6 +743,51 @@
           }
         }
       }
+    },
+    "/games/list": {
+      "get": {
+        "summary": "Get games list",
+        "tags": ["Games"],
+        "parameters": [
+
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/games/link": {
+      "get": {
+        "summary": "Get game link",
+        "tags": ["Games"],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

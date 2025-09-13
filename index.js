@@ -32,6 +32,7 @@ app.use("/auth", require("./routes/auth"));
 app.use("/api", require("./routes/api"));
 app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(swaggerSpec));
 
+app.use("/games", requireAuth, require("./routes/games"));
 app.use("/transactions", requireAuth, require("./routes/transactions"));
 app.use("/refs", requireAuth, require("./routes/refferals"));
 app.use("/tasks", requireAuth, require("./routes/tasks"));

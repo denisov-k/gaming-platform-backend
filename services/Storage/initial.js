@@ -1,25 +1,29 @@
 async function initial() {
+  const devMode = process.env.NODE_ENV === 'development';
+
   const Role = this.role;
   const Task = this.task;
   const User = this.user;
+  const Game = this.game;
+  const GameLink = this.gameLink;
 
-  Role.create({
+  await Role.create({
     id: 1,
     name: "user"
   });
-  Role.create({
+  await Role.create({
     id: 2,
     name: "moderator"
   });
-  Role.create({
+  await Role.create({
     id: 3,
     name: "admin"
   });
-  Role.create({
+  await Role.create({
     id: 4,
     name: "agent"
   });
-  Role.create({
+  await Role.create({
     id: 5,
     name: "superagent"
   });
@@ -49,6 +53,25 @@ async function initial() {
     role_id: 3
   });
 
+  await Game.create({
+    name: "Titan Auction",
+    description: "",
+    preview: "",
+  });
+  await Game.create({
+    name: "Tic Tac Toe",
+    description: "",
+    preview: "",
+  });
+
+  await GameLink.create({
+    game_id: 1,
+    value: 'https://' + (devMode ? 'localhost:8081' : 'auction.testtty.ru')
+  });
+  await GameLink.create({
+    game_id: 2,
+    value: 'https://' + (devMode ? 'localhost:8082' : 'tictactoe.testtty.ru')
+  });
 }
 
 module.exports = initial;

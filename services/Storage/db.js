@@ -35,6 +35,8 @@ function sequelize(Config) {
   db.referrerLink = require("./models/referrerLink.js")(sequelize, Sequelize);
   db.task = require("./models/task.js")(sequelize, Sequelize);
   db.completedTask = require("./models/completedTask.js")(sequelize, Sequelize);
+  db.game = require("./models/game.js")(sequelize, Sequelize);
+  db.gameLink = require("./models/gameLink.js")(sequelize, Sequelize);
 
   db.user.belongsTo(db.role, {
     foreignKey: "role_id"
@@ -83,6 +85,13 @@ function sequelize(Config) {
   });
   db.user.hasMany(db.completedTask, {
     foreignKey: "user_id"
+  });
+
+  db.gameLink.belongsTo(db.game, {
+    foreignKey: "game_id"
+  });
+  db.game.hasMany(db.gameLink, {
+    foreignKey: "game_id"
   });
 
   db.initial = require('./initial');
