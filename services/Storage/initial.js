@@ -30,21 +30,21 @@ async function initial() {
 
   await Task.create({
     name: "Subscribe on Telegram",
-    link: "https://t.me/",
-    reward: 30,
+    link: "https://t.me/kepka_tv",
+    reward: 100,
     type: 'telegram'
   });
   await Task.create({
-    name: "Join on Instagram",
-    link: "https://instagram.com",
-    reward: 10,
-    type: 'instagram'
+    name: "Join in Chat",
+    link: "https://t.me/chat_kepka",
+    reward: 100,
+    type: 'telegram'
   });
   await Task.create({
-    name: "Follow on X",
-    link: "https://x.com",
-    reward: 20,
-    type: 'x'
+    name: "Follow on Youtube",
+    link: "https://youtube.com/channel/UCuRhjf4SOUDv98Wli3EkXcw",
+    reward: 100,
+    type: 'youtube'
   });
 
   await User.create({
@@ -55,22 +55,31 @@ async function initial() {
 
   await Game.create({
     name: "Titan Auction",
-    description: "",
+    description: "Делайте ставки и выигрывайте уникальные NFT. Создавайте коллекции и делитесь ими с друзьями",
     preview: "",
   });
   await Game.create({
     name: "Tic Tac Toe",
+    description: "Крестики-нолики со ставками",
+    preview: "",
+  });
+  await Game.create({
+    name: "Caps Collection",
     description: "",
     preview: "",
   });
 
   await GameLink.create({
-    game_id: 1,
-    value: 'https://' + (devMode ? 'localhost:8081' : 'auction.testtty.ru')
+    game_id: 2,
+    value: 'https://' + (devMode ? 'localhost:8081/#/' : 'tictactoe.testtty.ru/#/'),
   });
   await GameLink.create({
-    game_id: 2,
-    value: 'https://' + (devMode ? 'localhost:8082' : 'tictactoe.testtty.ru')
+    game_id: 1,
+    value: 'https://' + (devMode ? 'localhost:8082' : 'auction.testtty.ru')
+  });
+  await GameLink.create({
+    game_id: 3,
+    value: 'https://playcaps.ru/ru/caps/collections'
   });
 }
 

@@ -292,7 +292,8 @@ class AuthController {
       }
     });
 
-    let referrerLinkId = tgData['start_param'] || 1;
+    const startParam = tgData['start_param'];
+    let referrerLinkId = startParam[0] === 'x' ? startParam.slice(1, startParam.length) : null; //tgData['start_param'] || 1;
     let referrerId = tgData['start_param'] || 1;
 
     let referrer = {};
@@ -376,7 +377,7 @@ class AuthController {
 async function createUser(data) {
   const user = await User.create(data);
 
-  await Transactions.increase(user.id, 999999, 'registration', {}, true);
+  await Transactions.increase(user.id, 100, 'registration', {}, true);
 
   return user;
 }

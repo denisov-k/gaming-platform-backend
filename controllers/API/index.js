@@ -77,9 +77,9 @@ class APIController {
         where: {
           id: user.referrer_id
         }
-      });
+      }) || {};
 
-      const rakebackPrc = referrer ? referrer.rakeback : 0;
+      const rakebackPrc = referrer.rakeback || 0;
       let agencyPrc = 0;
       let agency = 0;
 
@@ -103,12 +103,13 @@ class APIController {
 
       const rake = await Transactions.increase(
         1, remainder, 'rake', { source: user.id }, true);
-      if (referrer)
+      if (referrer.id) {
         await Transactions.increase(
           referrer.id, rakeback, 'rakeback', { source: user.id, rake_id: rake.id }, false);
-      if (agencyPrc)
-        await Transactions.increase(
-          referrer.referrer_id, agency, 'agency', { source: user.id, rake_id: rake.id }, false);
+        if (agencyPrc)
+          await Transactions.increase(
+            referrer.referrer_id, agency, 'agency', { source: user.id, rake_id: rake.id }, false);
+      }
     }
     else
       return res.status(500).send({ message: 'Incorrect type' });

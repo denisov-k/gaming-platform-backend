@@ -10,7 +10,7 @@ module.exports = (sequelize, Sequelize) => {
       type: Sequelize.INTEGER
     },
     type: {
-      type: Sequelize.ENUM('telegram', 'instagram', 'x'),
+      type: Sequelize.ENUM('telegram', 'instagram', 'x', 'youtube'),
       allowNull: false,
     }
   });
