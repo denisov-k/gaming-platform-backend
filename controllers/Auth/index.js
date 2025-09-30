@@ -292,7 +292,7 @@ class AuthController {
       }
     });
 
-    const startParam = tgData['start_param'];
+    const startParam = tgData['start_param'] || "";
     let referrerLinkId = startParam[0] === 'x' ? startParam.slice(1, startParam.length) : null; //tgData['start_param'] || 1;
     let referrerId = tgData['start_param'] || 1;
 
