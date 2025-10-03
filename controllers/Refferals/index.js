@@ -21,7 +21,8 @@ class RefferalsController {
         commission: item.commission,
         type: item.type,
         reusable: item.reusable,
-        activations: item.activations
+        activations: item.activations,
+        created_at: item.createdAt
       }
     });
   }

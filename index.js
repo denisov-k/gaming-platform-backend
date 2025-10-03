@@ -36,6 +36,7 @@ app.use("/games", requireAuth, require("./routes/games"));
 app.use("/transactions", requireAuth, require("./routes/transactions"));
 app.use("/refs", requireAuth, require("./routes/refferals"));
 app.use("/tasks", requireAuth, require("./routes/tasks"));
+app.use("/items", requireAuth, require("./routes/items"));
 app.use("/admin", requireAuth, require("./routes/admin"));
 
 

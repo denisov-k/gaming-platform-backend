@@ -37,6 +37,7 @@ function sequelize(Config) {
   db.completedTask = require("./models/completedTask.js")(sequelize, Sequelize);
   db.game = require("./models/game.js")(sequelize, Sequelize);
   db.gameLink = require("./models/gameLink.js")(sequelize, Sequelize);
+  db.item = require("./models/item.js")(sequelize, Sequelize);
 
   db.user.belongsTo(db.role, {
     foreignKey: "role_id"
