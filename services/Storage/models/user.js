@@ -7,6 +7,9 @@ module.exports = (sequelize, Sequelize) => {
     email: {
       type: Sequelize.STRING
     },
+    photo_url: {
+      type: Sequelize.STRING
+    },
     password_hash: {
       type: Sequelize.STRING
     },

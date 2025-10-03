@@ -263,6 +263,7 @@ class AuthController {
         id: session.user.id,
         email: session.user.email,
         name: session.user.name,
+        photo_url: session.user.photo_url,
         role: session.user.role.name,
         rakeback: session.user.rakeback,
         agency: session.user.agency,
@@ -293,7 +294,7 @@ class AuthController {
     });
 
     const startParam = tgData['start_param'] || "";
-    let referrerLinkId = startParam[0] === 'x' ? startParam.slice(1, startParam.length) : null; //tgData['start_param'] || 1;
+    let referrerLinkId = startParam[0] === 'x' ? startParam.slice(1, startParam.length) : null;
     let referrerId = tgData['start_param'] || 1;
 
     let referrer = {};
@@ -326,6 +327,7 @@ class AuthController {
       user = await createUser({
         telegram_id: tgUser.id,
         name: `${tgUser.first_name} ${tgUser.last_name}`,
+        photo_url: tgUser.photo_url,
         referrer_id: referrer.id,
         role_id: roleId,
         rakeback,
