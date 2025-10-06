@@ -53,6 +53,12 @@ async function initial() {
     role_id: 3
   });
 
+
+  await Game.create({
+    name: "Crash",
+    description: "",
+    preview: "",
+  });
   await Game.create({
     name: "Titan Auction",
     description: "Делайте ставки и выигрывайте уникальные NFT. Создавайте коллекции и делитесь ими с друзьями",
@@ -69,16 +75,21 @@ async function initial() {
     preview: "",
   });
 
+
   await GameLink.create({
-    game_id: 2,
+    game_id: 3,
     value: 'https://' + (devMode ? 'localhost:8081/#/' : 'tictactoe.testtty.ru/#/'),
   });
   await GameLink.create({
-    game_id: 1,
+    game_id: 2,
     value: 'https://' + (devMode ? 'localhost:8082' : 'auction.testtty.ru')
   });
   await GameLink.create({
-    game_id: 3,
+    game_id: 1,
+    value: 'https://' + (devMode ? 'localhost:8083' : 'crash.testtty.ru')
+  });
+  await GameLink.create({
+    game_id: 4,
     value: 'https://playcaps.ru/ru/caps/collections'
   });
 }
