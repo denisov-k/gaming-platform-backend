@@ -5,7 +5,9 @@ const GameLink = Storage.db.gameLink;
 class GameController {
 
   async getList() {
-    const games = await Game.findAll();
+    const games = await Game.findAll({
+      order: [['id', 'ASC']]
+    });
 
     return games.map(({ id, name, description, preview }) => {
       return {
