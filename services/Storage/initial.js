@@ -86,7 +86,7 @@ async function initial() {
   });
   await GameLink.create({
     game_id: 1,
-    value: 'https://' + (devMode ? 'localhost:8083' : 'crash.testtty.ru')
+    value: 'https://' + (devMode ? 'localhost:8084' : 'crash.testtty.ru/play')
   });
   await GameLink.create({
     game_id: 4,

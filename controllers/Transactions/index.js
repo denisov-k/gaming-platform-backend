@@ -7,7 +7,7 @@ const Wallet = Storage.db.wallet;
 
 const { mnemonicToWalletKey } = require("@ton/crypto");
 const { getHttpEndpoint } = require("@orbs-network/ton-access");
-const { TonClient, WalletContractV3R2, internal } = require("@ton/ton");
+const { TonClient, WalletContractV3R2, Address, internal, beginCell } = require("@ton/ton");
 
 class TransactionsController {
 
@@ -33,6 +33,9 @@ class TransactionsController {
       user_id: userId
     };
     await Storage.db.wallet.create(wallet)
+
+    await this.updateUserBalance(userId);
+
     return true;
   }
 
@@ -291,6 +294,57 @@ class TransactionsController {
     })
 
     return Promise.all([executed, nonExecuted]);
+  }
+
+  async updateUserBalance(userId) {
+    const JETTON_MASTER_ADDRESS = "EQBux4y2fbAgeY1K8tJqdmJSW6M41byfOcIjZMPxqsImaGOd"; // master токена
+
+    // Находим кошелёк пользователя
+    const wallet = await Wallet.findOne({
+      where: { user_id: userId },
+    });
+
+    if (!wallet) throw 'USER_DOES_NOT_HAVE_WALLET';
+
+    const endpoint = await getHttpEndpoint({ network: "testnet" }); // или mainnet
+    const client = new TonClient({ endpoint });
+
+    const USER_ADDRESS = Address.parse(wallet.address);
+    const MASTER_ADDRESS = Address.parse(JETTON_MASTER_ADDRESS);
+
+    const sliceArg = beginCell().storeAddress(USER_ADDRESS).endCell();
+
+    let jettonWalletAddress;
+
+    // Пытаемся получить адрес JettonWallet
+    try {
+      const code = await client.runMethod(MASTER_ADDRESS, "get_wallet_address", [
+        { type: "slice", cell: sliceArg }
+      ]);
+      jettonWalletAddress = code.stack.readAddress();
+    } catch (err) {
+      console.log("JettonWallet ещё не создан для пользователя", wallet.address);
+    }
+
+    let balance = 0;
+
+    if (jettonWalletAddress) {
+      try {
+        const walletData = await client.runMethod(jettonWalletAddress, "get_wallet_data", []);
+        const balanceRaw = walletData.stack.readBigNumber();
+        balance = Number(balanceRaw) / 1e9; // учитываем decimals
+      } catch (err) {
+        console.log("Не удалось получить баланс Jetton:", err);
+      }
+    }
+
+    // Обновляем баланс пользователя в базе
+    await Storage.db.user.update(
+      { balance },
+      { where: { id: userId } }
+    );
+
+    return balance;
   }
 }
 
