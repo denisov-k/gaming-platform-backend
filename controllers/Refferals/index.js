@@ -31,7 +31,8 @@ class RefferalsController {
     const list = await User.findAll({
       where: {
         referrer_id: userId
-      }
+      },
+      order: [['id', 'DESC']]
     })
 
     const mappedList = [];

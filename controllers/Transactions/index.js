@@ -296,7 +296,7 @@ class TransactionsController {
     return Promise.all([executed, nonExecuted]);
   }
 
-  async updateUserBalance(userId) {
+  /*async updateUserBalance(userId) {
     const JETTON_MASTER_ADDRESS = "EQBux4y2fbAgeY1K8tJqdmJSW6M41byfOcIjZMPxqsImaGOd"; // master токена
 
     // Находим кошелёк пользователя
@@ -345,7 +345,7 @@ class TransactionsController {
     );
 
     return balance;
-  }
+  }*/
 }
 
 async function sendTon(to, value) {
