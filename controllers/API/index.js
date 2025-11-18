@@ -67,6 +67,9 @@ class APIController {
     if (!user)
       return res.status(500).send({ message: 'User not found' });
 
+    if (type === 'purchase' && user.balance < value)
+      return res.status(400).send({ message: 'Not enough funds' });
+
     if (['return', 'win'].includes(type))
       result = await Transactions.increase(user.id, value, type, {}, true);
     else if (['purchase'].includes(type))
