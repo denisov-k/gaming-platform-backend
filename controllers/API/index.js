@@ -30,6 +30,7 @@ class APIController {
       name: user.name || "",
       email: user.email || "",
       balance: user.balance || 0,
+      photo_url: user.photo_url || null,
       role: user.role_id
     }
 
