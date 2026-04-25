@@ -23,8 +23,8 @@ router.post("/deposit", (req, res) => {
 })
 
 router.post("/withdraw", (req, res) => {
-  if (!req.body.value || typeof req.body.value !== "number")
-    return res.status(500).send({ message: 'Missing or incorrect value' });
+  if (!Number.isFinite(Number(req.body.value)) || Number(req.body.value) <= 0)
+    return res.status(400).send({ message: 'Missing or incorrect value' });
 
   return Transactions.withdrawRequest(req.user.id, req.body.value)
     .then(result => {
@@ -36,12 +36,15 @@ router.post("/withdraw", (req, res) => {
 })
 
 router.post("/transfer", (req, res) => {
+  if (!Number.isFinite(Number(req.body.value)) || Number(req.body.value) <= 0)
+    return res.status(400).send({ message: 'Missing or incorrect value' });
+
   return Transactions.transfer(req.user.id, req.body.target, req.body.value)
     .then(result => {
       res.status(200).send(result);
     })
     .catch(err => {
-      res.status(500).send({ message: err.message });
+      res.status(400).send({ message: err.message });
     });
 })
 

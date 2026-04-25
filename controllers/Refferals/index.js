@@ -1,4 +1,4 @@
-const {Sequelize, Op} = require("sequelize");
+const { Op } = require("sequelize");
 const Storage = require("../../services/Storage");
 const User = Storage.db.user;
 const ReffererLink = Storage.db.referrerLink;
@@ -41,6 +41,9 @@ class RefferalsController {
       const userTransactions = await Transaction.findAll({
         where: {
           user_id: userId,
+          reason: {
+            [Op.in]: ['rakeback', 'agency']
+          },
           reason_data: {
             source: referral.id,
           }

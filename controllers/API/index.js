@@ -33,12 +33,13 @@ class APIController {
   async transaction(req, res) {
     const { token, type, value } = req.body;
     let result;
+    const normalizedValue = Number(value);
 
     if (!token)
       return res.status(400).send({ message: 'Missing token value' });
     if (!type)
       return res.status(400).send({ message: 'Missing type value' });
-    if (!value)
+    if (!Number.isFinite(normalizedValue) || normalizedValue <= 0)
       return res.status(400).send({ message: 'Missing value' });
 
     let user;
@@ -50,13 +51,13 @@ class APIController {
       return res.status(401).send({ message: 'Invalid token' });
     }
 
-    if (type === 'purchase' && user.balance < value)
+    if (type === 'purchase' && user.balance < normalizedValue)
       return res.status(400).send({ message: 'Not enough funds' });
 
     if (['return', 'win'].includes(type))
-      result = await Transactions.increase(user.id, value, type, {}, true);
+      result = await Transactions.increase(user.id, normalizedValue, type, {}, true);
     else if (['purchase'].includes(type))
-      result = await Transactions.decrease(user.id, value, type, {}, true);
+      result = await Transactions.decrease(user.id, normalizedValue, type, {}, true);
     else if (type === 'rake') {
 
       const referrer = await Storage.db.user.findOne({
@@ -80,8 +81,8 @@ class APIController {
           agencyPrc = agent.agency;
       }
 
-      let rakeback = value / 100 * rakebackPrc;
-      const remainder = value - rakeback;
+      let rakeback = normalizedValue / 100 * rakebackPrc;
+      const remainder = normalizedValue - rakeback;
       if (agencyPrc) {
         agency = rakeback / 100 * agencyPrc;
         rakeback = rakeback - agency;
@@ -100,8 +101,8 @@ class APIController {
     else
       return res.status(400).send({ message: 'Incorrect type' });
 
-    Audit.log('api.transaction.accepted', req, { userId: user.id, type, value });
-    res.send({ balance: result });
+    Audit.log('api.transaction.accepted', req, { userId: user.id, type, value: normalizedValue });
+    res.send(result);
   }
 }
 

@@ -4,6 +4,7 @@ const Storage = require("../../services/Storage");
 const Transaction = Storage.db.transaction;
 const User = Storage.db.user;
 const Wallet = Storage.db.wallet;
+const sequelize = Storage.db.sequelize;
 
 const { mnemonicToWalletKey } = require("@ton/crypto");
 const { getHttpEndpoint } = require("@orbs-network/ton-access");
@@ -59,31 +60,44 @@ class TransactionsController {
     }
 
     transaction.executed_at = new Date();
-    transaction.save();
+    await transaction.save();
+
+    return this.updateUserBalance(transaction.user_id);
   }
 
   async withdrawRequest(userId, value) {
-    const user = await User.findOne({
-      where: {
-        id: userId
+    const normalizedValue = normalizeAmount(value);
+
+    return sequelize.transaction(async (transaction) => {
+      const user = await User.findOne({
+        where: {
+          id: userId
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      })
+
+      if (!user) {
+        throw new Error('User not found');
       }
-    })
 
-    if (user.balance < value) {
-      throw new Error('The balance is insufficient');
-    }
-
-    const wallet = await Wallet.findOne({
-      where: {
-        user_id: userId
+      if (user.balance < normalizedValue) {
+        throw new Error('The balance is insufficient');
       }
-    })
 
-    if (!wallet) {
-      throw new Error("User hasn't connected wallet");
-    }
+      const wallet = await Wallet.findOne({
+        where: {
+          user_id: userId
+        },
+        transaction
+      })
 
-    await this.decrease(user.id, value, 'withdraw', { wallet_id: wallet.id }, false);
+      if (!wallet) {
+        throw new Error("User hasn't connected wallet");
+      }
+
+      return this.decrease(user.id, normalizedValue, 'withdraw', { wallet_id: wallet.id }, false, transaction);
+    });
   }
 
   async withdraw(transaction) {
@@ -104,6 +118,23 @@ class TransactionsController {
   }
 
   async deposit(address, value, reasonData) {
+    const normalizedValue = normalizeAmount(value);
+
+    if (reasonData?.hash) {
+      const existingTransaction = await Transaction.findOne({
+        where: {
+          reason: 'deposit',
+          [Op.and]: [
+            Sequelize.where(Sequelize.json('reason_data.hash'), reasonData.hash)
+          ]
+        }
+      });
+
+      if (existingTransaction) {
+        return this.updateUserBalance(existingTransaction.user_id);
+      }
+    }
+
     const wallet = await Wallet.findOne({
       where: {
         address: address
@@ -115,7 +146,7 @@ class TransactionsController {
       return;
     }
 
-    await this.increase(wallet.user_id, value, 'deposit', reasonData, true);
+    return this.increase(wallet.user_id, normalizedValue, 'deposit', reasonData, true);
   }
 
   async getLastDeposit(){
@@ -129,30 +160,46 @@ class TransactionsController {
   }
 
   async transfer(from, to, value) {
-    const userSource = await User.findOne({
-      where: {
-        id: from
-      }
-    });
+    const normalizedValue = normalizeAmount(value);
+    const normalizedTarget = Number(to);
 
-    if (userSource.balance < value)
-      throw new Error('User balance is insufficient');
-
-    const userDestination = await User.findOne({
-      where: {
-        id: to
-      }
-    });
-
-    if (userDestination.id === userSource.id)
-      throw new Error('The recipient and the sender are the same');
-
-    if (!userDestination)
+    if (!Number.isInteger(normalizedTarget) || normalizedTarget <= 0) {
       throw new Error('The recipient does not exist');
+    }
 
-    // TODO: Sync requests
-    await this.decrease(from, value, 'transfer', { destination: to }, true);
-    await this.increase(to, value, 'transfer', { source: from }, true);
+    return sequelize.transaction(async (transaction) => {
+      const userSource = await User.findOne({
+        where: {
+          id: from
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      });
+
+      if (!userSource) {
+        throw new Error('User not found');
+      }
+
+      if (userSource.balance < normalizedValue)
+        throw new Error('User balance is insufficient');
+
+      const userDestination = await User.findOne({
+        where: {
+          id: normalizedTarget
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      });
+
+      if (!userDestination)
+        throw new Error('The recipient does not exist');
+
+      if (userDestination.id === userSource.id)
+        throw new Error('The recipient and the sender are the same');
+
+      await this.decrease(from, normalizedValue, 'transfer', { destination: normalizedTarget }, true, transaction);
+      return this.increase(normalizedTarget, normalizedValue, 'transfer', { source: from }, true, transaction);
+    });
   }
 
   async getTransactions(userId) {
@@ -168,9 +215,11 @@ class TransactionsController {
   }
 
   async increase(userId, amount, reason, reasonData, executed, t) {
+    const normalizedAmount = normalizeAmount(amount);
+
     await Transaction.create({
       user_id: userId,
-      amount,
+      amount: normalizedAmount,
       type: 'increase',
       reason,
       reason_data: reasonData,
@@ -181,9 +230,11 @@ class TransactionsController {
   }
 
   async decrease(userId, amount, reason, reasonData, executed, t) {
+    const normalizedAmount = normalizeAmount(amount);
+
     await Transaction.create({
       user_id: userId,
-      amount,
+      amount: normalizedAmount,
       type: 'decrease',
       reason,
       reason_data: reasonData,
@@ -194,34 +245,41 @@ class TransactionsController {
   }
 
   async collect(userId) {
-    await Storage.db.transaction.update(
-      {
-        executed_at: Date.now()
-      },
-      {
-        where: {
-          user_id: userId,
-          executed_at: {
-            [Op.is]: null
-          }
+    return sequelize.transaction(async (transaction) => {
+      await Storage.db.transaction.update(
+        {
+          executed_at: Date.now()
+        },
+        {
+          where: {
+            user_id: userId,
+            reason: {
+              [Op.in]: ['rakeback', 'agency']
+            },
+            executed_at: {
+              [Op.is]: null
+            }
+          },
+          transaction
         }
-      }
-    )
+      )
 
-    return this.updateUserBalance(userId);
+      return this.updateUserBalance(userId, transaction);
+    });
   }
 
   async getStats(userId) {
-    const collectedList = Storage.db.transaction.findAll({
+    const collectedList = await Storage.db.transaction.findAll({
       where: {
         user_id: userId,
         reason: {
-          [Op.or]: ['rakeback, agency']
+          [Op.in]: ['rakeback', 'agency']
         },
         executed_at: {
           [Op.not]: null
-        }
-      }
+        },
+      },
+      order: [['executed_at', 'DESC']]
     })
 
     const uncollectedList = await Transaction.findAll(
@@ -229,7 +287,7 @@ class TransactionsController {
         where: {
           user_id: userId,
           reason: {
-            [Op.or]: ['rakeback, agency']
+            [Op.in]: ['rakeback', 'agency']
           },
           executed_at: {
             [Op.is]: null
@@ -239,61 +297,52 @@ class TransactionsController {
     );
 
     const uncollectedTotal = uncollectedList.reduce((accum, item) => accum + item.amount, 0);
-    const lastCollection = collectedList[0] ? collectedList[0].executed_at : '15.03.2026';
+    const lastCollection = collectedList[0] ? collectedList[0].executed_at : null;
 
     return { uncollectedTotal, lastCollection }
   }
 
-  updateUserBalance(userId, t) {
-    const executed = Storage.db.transaction.findAll({
+  async updateUserBalance(userId, t) {
+    const executedTransactions = await Storage.db.transaction.findAll({
       where: {
         user_id: userId,
         executed_at: {
           [Op.not]: null
         }
       },
-      lock: false, transaction: t
-    }).then((transactions) => {
-      return transactions.reduce((accum, transaction) => {
-        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
-      }, 0)
-    }).then(async (balance) => {
-      await Storage.db.user.update({
-        balance: balance
-      }, {
-        where: {
-          id: userId
-        },
-        lock: false, transaction: t
-      });
-      return balance;
-    })
+      lock: false,
+      transaction: t
+    });
 
-    const nonExecuted = Storage.db.transaction.findAll({
+    const pendingTransactions = await Storage.db.transaction.findAll({
       where: {
         user_id: userId,
         executed_at: {
           [Op.is]: null
         }
       },
-      lock: false, transaction: t
-    }).then((transactions) => {
-      return transactions.reduce((accum, transaction) => {
-        return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
-      }, 0)
-    }).then(async (unclaimedBalance) => {
-      await Storage.db.user.update({
-        unclaimed_balance: unclaimedBalance
-      }, {
-        where: {
-          id: userId
-        },
-        lock: false, transaction: t
-      });
-      return unclaimedBalance;
-    })
+      lock: false,
+      transaction: t
+    });
 
-    return Promise.all([executed, nonExecuted]);
+    const balance = calculateBalance(executedTransactions);
+    const unclaimedBalance = calculateBalance(pendingTransactions);
+
+    await Storage.db.user.update({
+      balance,
+      unclaimed_balance: unclaimedBalance
+    }, {
+      where: {
+        id: userId
+      },
+      lock: false,
+      transaction: t
+    });
+
+    return {
+      balance,
+      unclaimed_balance: unclaimedBalance
+    };
   }
 
   /*async updateUserBalance(userId) {
@@ -394,3 +443,21 @@ function sleep(ms) {
 let Transactions = new TransactionsController();
 
 module.exports = Transactions;
+
+function normalizeAmount(value) {
+  const amount = Number(value);
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Amount must be greater than zero');
+  }
+
+  return Math.round(amount * 100) / 100;
+}
+
+function calculateBalance(transactions) {
+  const total = transactions.reduce((accum, transaction) => {
+    return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
+  }, 0);
+
+  return Math.round(total * 100) / 100;
+}
