@@ -13,10 +13,9 @@ const tgSecret = require('../../services/Config').data['telegram']['secret'];
 const bcrypt = require("bcryptjs");
 const { randomBytes } = require('crypto');
 const { validate } = require('@tma.js/init-data-node');
-
-const { z, ZodError } = require('zod');
-const {Sequelize} = require("sequelize");
+const { z } = require('zod');
 const Audit = require('../../services/Audit');
+const AppError = require('../../services/HttpError');
 
 const signUpSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -43,251 +42,147 @@ const passwordResetSchema = z.object({
 class AuthController {
 
   async signUp(req, res) {
-    try {
-      const result = signUpSchema.safeParse(req.body)
-      if (!result.success) {
-        res.status(400).json({
-          error: 'Validation failed',
-          details: result.error.errors.map(err => ({
-            path: err.path.join('.'),
-            message: err.message
-          }))
-        })
-        return
-      }
+    const { email, password, name, referrerId, referrerLinkId } = req.body;
 
-      const { email, password, name, referrerId, referrerLinkId } = result.data
+    const existingUser = await User.findOne({
+      where: { email }
+    });
 
-      // Validate input
-      if (!email || !password) {
-        res.status(400).json({ error: 'Email and password are required' })
-        return
-      }
-
-      // Check if user exists
-      const existingUser = await User.findOne({
-        where: { email }
-      })
-
-      if (existingUser) {
-        return res.status(400).json({ error: 'Email already registered' })
-      }
-
-      let referrer = {};
-      let referrerLink = {};
-      let roleId = 1;
-      let rakeback = 0;
-      let rakebackLimit = 0;
-
-
-      if (referrerLinkId)
-        referrerLink = await getReferrerLinkById(referrerLinkId);
-
-      if (referrerLink.id) {
-        if (!referrerLink.reusable && referrerLink.activations >= 1)
-          return res.status(400).json({ error: 'Referral link already used' });
-
-        referrer = await getReferrerById(referrerLink.user_id)
-        rakeback = referrerLink.rakeback
-        rakebackLimit = referrerLink.commission
-      }
-      else
-        referrer = await getReferrerById(referrerId);
-
-
-      // const referrerRole = getRoleById(referrer.role_id);
-      if (referrerLink.type === 'agent')
-        roleId = 4;
-
-
-      // Hash password
-      const salt = await bcrypt.genSalt(10)
-      const passwordHash = await bcrypt.hash(password, salt)
-
-      // Create user
-      const user = await createUser({
-        email,
-        password_hash: passwordHash,
-        name,
-        referrer_id: referrer.id,
-        role_id: roleId,
-        rakeback,
-        limit: rakebackLimit
-      })
-
-      if (referrerLink.id) {
-        referrerLink.activations = referrerLink.activations + 1;
-
-        referrerLink.save();
-      }
-
-      await createSessionAndSetCookie(req, res, user);
-      Audit.log('auth.sign_up.success', req, { createdUserId: user.id });
-
-      res.json({
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        balance: user.balance
-      })
-    } catch (err) {
-      console.error('Sign up error:', err)
-      if (err instanceof ZodError) {
-        res.status(400).json({
-          error: 'Validation failed',
-          details: err.errors.map(err => ({
-            path: err.path.join('.'),
-            message: err.message
-          }))
-        })
-        return
-      }
-      res.status(500).json({ error: 'Internal server error' })
+    if (existingUser) {
+      throw AppError.conflict('Email already registered');
     }
+
+    let referrer = {};
+    let referrerLink = {};
+    let roleId = 1;
+    let rakeback = 0;
+    let rakebackLimit = 0;
+
+    if (referrerLinkId) {
+      referrerLink = await getReferrerLinkById(referrerLinkId);
+    }
+
+    if (referrerLink.id) {
+      if (!referrerLink.reusable && referrerLink.activations >= 1) {
+        throw AppError.conflict('Referral link already used');
+      }
+
+      referrer = await getReferrerById(referrerLink.user_id);
+      rakeback = referrerLink.rakeback;
+      rakebackLimit = referrerLink.commission;
+    } else {
+      referrer = await getReferrerById(referrerId);
+    }
+
+    if (referrerLink.type === 'agent') {
+      roleId = 4;
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(password, salt);
+
+    const user = await createUser({
+      email,
+      password_hash: passwordHash,
+      name,
+      referrer_id: referrer.id,
+      role_id: roleId,
+      rakeback,
+      limit: rakebackLimit
+    });
+
+    if (referrerLink.id) {
+      referrerLink.activations = referrerLink.activations + 1;
+      await referrerLink.save();
+    }
+
+    await createSessionAndSetCookie(req, res, user);
+    Audit.log('auth.sign_up.success', req, { createdUserId: user.id });
+
+    return res.json({
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      balance: user.balance
+    });
   }
 
   async signIn(req, res) {
-    try {
-      const result = signInSchema.safeParse(req.body)
-      if (!result.success) {
-        res.status(400).json({
-          error: 'Validation failed',
-          details: result.error.errors.map(err => ({
-            path: err.path.join('.'),
-            message: err.message
-          }))
-        })
-        return
-      }
+    const { email, password } = req.body;
 
-      const { email, password } = result.data
+    const user = await User.findOne({
+      where: { email },
+      include: Role
+    });
 
-      // Validate input
-      if (!email || !password) {
-        res.status(400).json({ error: 'Email and password are required' })
-        return
-      }
-
-      // Find user
-      const user = await User.findOne({
-        where: { email },
-        include: Role
-      })
-
-      if (!user) {
-        res.status(401).json({ error: 'User with the specified email does not exist' })
-        return
-      }
-
-      if (!user.password_hash) {
-        // Hash password
-        const salt = await bcrypt.genSalt(10)
-        user.password_hash = await bcrypt.hash(password, salt);
-
-        user.save();
-      } else {
-        // Verify password
-        const isValid = await bcrypt.compare(password, user.password_hash)
-        if (!isValid) {
-          res.status(401).json({ error: 'Invalid credentials' })
-          return
-        }
-      }
-
-      /*await Session.destroy({
-        where: { user_id: user.id }
-      });*/
-
-      /*await Session.update(
-        {
-          expires_at: new Date(),
-        },
-        {
-          where: {
-            user_id: user.id,
-            expires_at: {
-              [Sequelize.Op.gt]: Sequelize.literal('NOW()'),
-            }
-          }
-        }
-      )*/
-
-      await createSessionAndSetCookie(req, res, user);
-      Audit.log('auth.sign_in.success', req, { authenticatedUserId: user.id });
-
-      res.json({
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        balance: user.balance,
-        role: user.role.name
-      })
-    } catch (err) {
-      console.error('Sign in error:', err)
-      if (err instanceof ZodError) {
-        res.status(400).json({
-          error: 'Validation failed',
-          details: err.errors.map(err => ({
-            path: err.path.join('.'),
-            message: err.message
-          }))
-        })
-        return
-      }
-      res.status(500).json({ error: 'Internal server error' })
+    if (!user) {
+      throw AppError.unauthorized('User with the specified email does not exist');
     }
+
+    if (!user.password_hash) {
+      const salt = await bcrypt.genSalt(10);
+      user.password_hash = await bcrypt.hash(password, salt);
+      await user.save();
+    } else {
+      const isValid = await bcrypt.compare(password, user.password_hash);
+      if (!isValid) {
+        throw AppError.unauthorized('Invalid credentials');
+      }
+    }
+
+    await createSessionAndSetCookie(req, res, user);
+    Audit.log('auth.sign_in.success', req, { authenticatedUserId: user.id });
+
+    return res.json({
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      balance: user.balance,
+      role: user.role.name
+    });
   }
 
   async identify(req, res) {
-    try {
-      const token = req.cookies.session
-      if (!token) {
-        res.json(null)
-        return
-      }
+    const session = await Session.findOne({
+      where: { token: req.session.token },
+      include: { model: User, include: Role }
+    });
 
-      const session = await Session.findOne({
-        where: { token },
-        include: { model: User, include: Role }
-      })
-
-      if (!session || session.expires_at < new Date()) {
-        res.clearCookie('session')
-        res.json(null)
-        return
-      }
-
-      const wallet = await Wallet.findOne({
-        where: {
-          user_id: session.user.id
-        },
-        order: [
-          ['id', 'DESC']
-        ]
-      })
-
-      res.json({
-        id: session.user.id,
-        email: session.user.email,
-        name: session.user.name,
-        photo_url: session.user.photo_url,
-        role: session.user.role.name,
-        rakeback: session.user.rakeback,
-        agency: session.user.agency,
-        balance: session.user.balance || 0,
-        unclaimed_balance: session.user.unclaimed_balance || 0,
-        wallet
-      })
-    } catch (error) {
-      console.error('Get current user error:', error)
-      res.status(500).json({ error: 'Failed to get current user' })
+    if (!session || session.expires_at < new Date()) {
+      res.clearCookie('session');
+      return res.json(null);
     }
+
+    const wallet = await Wallet.findOne({
+      where: {
+        user_id: session.user.id
+      },
+      order: [
+        ['id', 'DESC']
+      ]
+    });
+
+    return res.json({
+      id: session.user.id,
+      email: session.user.email,
+      name: session.user.name,
+      photo_url: session.user.photo_url,
+      role: session.user.role.name,
+      rakeback: session.user.rakeback,
+      agency: session.user.agency,
+      balance: session.user.balance || 0,
+      unclaimed_balance: session.user.unclaimed_balance || 0,
+      wallet
+    });
   }
 
   async telegram(req, res) {
     const tgDataString = req.body.tgData;
-
-    validate(tgDataString, tgSecret);
+    try {
+      validate(tgDataString, tgSecret);
+    } catch (_error) {
+      throw AppError.unauthorized('Invalid Telegram auth payload');
+    }
 
     let tgDataRaw = new URLSearchParams(tgDataString);
     const tgData = Object.fromEntries(tgDataRaw.entries());
@@ -320,47 +215,27 @@ class AuthController {
   }
 
   async signOut(req, res) {
-    try {
-      const token = req.cookies.session
-      if (token) {
-        /*await Session.destroy({
-          where: { token }
-        })*/
-        await Session.update(
-          {
-            expires_at: new Date(),
-          },
-          {
-            where: { token }
-          }
-        )
+    if (req.session?.token) {
+      await Session.update(
+        {
+          expires_at: new Date(),
+        },
+        {
+          where: { token: req.session.token }
+        }
+      );
 
-        res.clearCookie('session')
-      }
-      Audit.log('auth.sign_out.success', req);
-      res.json({ message: 'Signed out successfully' })
-    } catch (error) {
-      console.error('Signout error:', error)
-      res.status(500).json({ error: 'Failed to sign out' })
+      res.clearCookie('session');
     }
+
+    Audit.log('auth.sign_out.success', req);
+    return res.json({ message: 'Signed out successfully' });
   }
 
   async reset(req, res) {
-    const result = passwordResetSchema.safeParse(req.body)
-    if (!result.success) {
-      res.status(400).json({
-        error: 'Validation failed',
-        details: result.error.errors.map(err => ({
-          path: err.path.join('.'),
-          message: err.message
-        }))
-      })
-      return
-    }
-
-    res.status(501).json({
+    return res.status(501).json({
       error: 'Password reset is not available yet'
-    })
+    });
   }
 }
 
@@ -369,7 +244,11 @@ async function createUser(data) {
 
   await Transactions.increase(user.id, 100, 'registration', {}, true);
 
-  return user;
+  return User.findOne({
+    where: {
+      id: user.id
+    }
+  });
 }
 
 async function getReferrerById(id = 1) {
@@ -420,3 +299,8 @@ async function createSessionAndSetCookie(req, res, user) {
 let Auth = new AuthController();
 
 module.exports = Auth;
+module.exports.schemas = {
+  signUpSchema,
+  signInSchema,
+  passwordResetSchema
+};

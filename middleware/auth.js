@@ -2,6 +2,7 @@ const Storage = require("../services/Storage");
 const User = Storage.db.user;
 const Session = Storage.db.session;
 const Audit = require("../services/Audit");
+const AppError = require("../services/HttpError");
 
 const requireAuth = async (req, res, next) => {
     try {
@@ -9,8 +10,7 @@ const requireAuth = async (req, res, next) => {
 
       if (!token) {
         Audit.log('auth.missing_session_cookie', req);
-        res.status(401).json({ error: 'Authentication required' })
-        return
+        return next(AppError.unauthorized('Authentication required'));
       }
 
       const session = await Session.findOne({
@@ -21,15 +21,13 @@ const requireAuth = async (req, res, next) => {
       if (!session) {
         Audit.log('auth.invalid_session', req);
         res.clearCookie('session')
-        res.status(401).json({ error: 'Invalid session' })
-        return
+        return next(AppError.unauthorized('Invalid session'));
       }
 
       if (session.expires_at < new Date()) {
         Audit.log('auth.expired_session', req, { sessionId: session.id });
         res.clearCookie('session')
-        res.status(401).json({ error: 'Session expired' })
-        return
+        return next(AppError.unauthorized('Session expired'));
       }
 
       req.user = {
@@ -46,22 +44,20 @@ const requireAuth = async (req, res, next) => {
       return next()
     } catch (error) {
       Audit.log('auth.middleware_error', req, { error: error.message });
-      res.status(500).json({ error: 'Failed to validate session' });
+      return next(new AppError(500, 'Failed to validate session'));
     }
 
 }
 
-const requireAdmin = async (req, res, next) => {
+const requireAdmin = async (req, _res, next) => {
 
   if (!req.user) {
-    res.status(401).json({ error: 'Authentication required' })
-    return
+    return next(AppError.unauthorized('Authentication required'));
   }
 
   if (req.user.role_id !== 3) {
     Audit.log('auth.forbidden_admin', req, { roleId: req.user.role_id });
-    res.status(403).json({ error: 'Not allowed' })
-    return
+    return next(AppError.forbidden('Not allowed'));
   }
 
   return next()

@@ -2,12 +2,15 @@ const Storage = require("../../services/Storage");
 const Transactions = require("../Transactions");
 const GameAuth = require("../../services/GameAuth");
 const Audit = require("../../services/Audit");
+const Money = require("../../services/Money");
+const AppError = require("../../services/HttpError");
 
 class APIController {
 
   async identify(req, res) {
-    if (!req.query.token)
-      return res.status(400).send({ message: 'Missing token value' });
+    if (!req.query.token) {
+      throw AppError.badRequest('Missing token value');
+    }
 
     let user;
 
@@ -15,7 +18,7 @@ class APIController {
       ({ user } = await GameAuth.resolveToken(req.query.token));
     } catch (error) {
       Audit.log('api.identify.denied', req, { error: error.message });
-      return res.status(401).send({ message: 'Invalid token' });
+      throw AppError.unauthorized('Invalid token');
     }
 
     const result = {
@@ -27,20 +30,25 @@ class APIController {
       role: user.role_id
     }
 
-    res.send(result);
+    return res.send(result);
   }
 
   async transaction(req, res) {
     const { token, type, value } = req.body;
     let result;
-    const normalizedValue = Number(value);
+    let normalizedValue;
 
-    if (!token)
-      return res.status(400).send({ message: 'Missing token value' });
-    if (!type)
-      return res.status(400).send({ message: 'Missing type value' });
-    if (!Number.isFinite(normalizedValue) || normalizedValue <= 0)
-      return res.status(400).send({ message: 'Missing value' });
+    if (!token) {
+      throw AppError.badRequest('Missing token value');
+    }
+    if (!type) {
+      throw AppError.badRequest('Missing type value');
+    }
+    try {
+      normalizedValue = Money.normalizeAmount(value);
+    } catch (_error) {
+      throw AppError.badRequest('Missing value');
+    }
 
     let user;
 
@@ -48,11 +56,12 @@ class APIController {
       ({ user } = await GameAuth.resolveToken(token));
     } catch (error) {
       Audit.log('api.transaction.denied', req, { error: error.message, type });
-      return res.status(401).send({ message: 'Invalid token' });
+      throw AppError.unauthorized('Invalid token');
     }
 
-    if (type === 'purchase' && user.balance < normalizedValue)
-      return res.status(400).send({ message: 'Not enough funds' });
+    if (type === 'purchase' && user.balance < normalizedValue) {
+      throw AppError.conflict('Not enough funds');
+    }
 
     if (['return', 'win'].includes(type))
       result = await Transactions.increase(user.id, normalizedValue, type, {}, true);
@@ -77,32 +86,34 @@ class APIController {
           },
           include: Storage.db.role
         });
-        if (agent.role.name === 'superagent')
+        if (agent?.role?.name === 'superagent')
           agencyPrc = agent.agency;
       }
 
-      let rakeback = normalizedValue / 100 * rakebackPrc;
-      const remainder = normalizedValue - rakeback;
+      let rakeback = Money.roundAmount(normalizedValue / 100 * rakebackPrc);
+      const remainder = Money.roundAmount(normalizedValue - rakeback);
       if (agencyPrc) {
-        agency = rakeback / 100 * agencyPrc;
-        rakeback = rakeback - agency;
+        agency = Money.roundAmount(rakeback / 100 * agencyPrc);
+        rakeback = Money.roundAmount(rakeback - agency);
       }
 
       const rake = await Transactions.increase(
         1, remainder, 'rake', { source: user.id }, true);
       if (referrer.id) {
         await Transactions.increase(
-          referrer.id, rakeback, 'rakeback', { source: user.id, rake_id: rake.id }, false);
+          referrer.id, rakeback, 'rakeback', { source: user.id, rake_id: rake.transaction.id }, false);
         if (agencyPrc)
           await Transactions.increase(
-            referrer.referrer_id, agency, 'agency', { source: user.id, rake_id: rake.id }, false);
+            referrer.referrer_id, agency, 'agency', { source: user.id, rake_id: rake.transaction.id }, false);
       }
+      result = await Transactions.updateUserBalance(user.id);
     }
-    else
-      return res.status(400).send({ message: 'Incorrect type' });
+    else {
+      throw AppError.badRequest('Incorrect type');
+    }
 
     Audit.log('api.transaction.accepted', req, { userId: user.id, type, value: normalizedValue });
-    res.send(result);
+    return res.send(result);
   }
 }
 

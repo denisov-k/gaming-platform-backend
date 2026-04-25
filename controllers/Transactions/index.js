@@ -6,6 +6,7 @@ const User = Storage.db.user;
 const Wallet = Storage.db.wallet;
 const sequelize = Storage.db.sequelize;
 const AppError = require("../../services/HttpError");
+const Money = require("../../services/Money");
 
 const { mnemonicToWalletKey } = require("@ton/crypto");
 const { getHttpEndpoint } = require("@orbs-network/ton-access");
@@ -50,11 +51,25 @@ class TransactionsController {
   }
 
   async execute(id) {
+    const transactionId = Number(id);
+
+    if (!Number.isInteger(transactionId) || transactionId <= 0) {
+      throw AppError.badRequest('Transaction ID is invalid');
+    }
+
     const transaction = await Transaction.findOne({
       where: {
-        id: id
+        id: transactionId
       }
     })
+
+    if (!transaction) {
+      throw AppError.notFound('Transaction not found');
+    }
+
+    if (transaction.executed_at) {
+      throw AppError.conflict('Transaction has already been executed');
+    }
 
     if (transaction.type === 'decrease' && transaction.reason === 'withdraw') {
       await this.withdraw(transaction);
@@ -67,7 +82,7 @@ class TransactionsController {
   }
 
   async withdrawRequest(userId, value) {
-    const normalizedValue = normalizeAmount(value);
+    const normalizedValue = parseAmount(value);
 
     return sequelize.transaction(async (transaction) => {
       const user = await User.findOne({
@@ -108,7 +123,7 @@ class TransactionsController {
       }
     })
     if (!wallet)
-      throw AppError.notFound(`Wallet with id ${transaction.wallet_id} does not exist`);
+      throw AppError.notFound(`Wallet with id ${transaction.reason_data.wallet_id} does not exist`);
 
     try {
       await sendTon(wallet.address, transaction.amount);
@@ -119,7 +134,8 @@ class TransactionsController {
   }
 
   async deposit(address, value, reasonData) {
-    const normalizedValue = normalizeAmount(value);
+    const normalizedValue = parseAmount(value);
+    const normalizedAddress = String(address).toLowerCase();
 
     if (reasonData?.hash) {
       const existingTransaction = await Transaction.findOne({
@@ -138,13 +154,13 @@ class TransactionsController {
 
     const wallet = await Wallet.findOne({
       where: {
-        address: address
+        address: normalizedAddress
       }
     })
 
     if (!wallet) {
-      console.error('No have specified wallet');
-      return;
+      console.warn(`Wallet with address ${normalizedAddress} does not exist`);
+      return null;
     }
 
     return this.increase(wallet.user_id, normalizedValue, 'deposit', reasonData, true);
@@ -161,7 +177,7 @@ class TransactionsController {
   }
 
   async transfer(from, to, value) {
-    const normalizedValue = normalizeAmount(value);
+    const normalizedValue = parseAmount(value);
     const normalizedTarget = Number(to);
 
     if (!Number.isInteger(normalizedTarget) || normalizedTarget <= 0) {
@@ -216,33 +232,43 @@ class TransactionsController {
   }
 
   async increase(userId, amount, reason, reasonData, executed, t) {
-    const normalizedAmount = normalizeAmount(amount);
+    const normalizedAmount = parseAmount(amount);
 
-    await Transaction.create({
+    const transaction = await Transaction.create({
       user_id: userId,
       amount: normalizedAmount,
       type: 'increase',
       reason,
-      reason_data: reasonData,
-      executed_at: executed ? Date.now() : null
+      reason_data: reasonData || {},
+      executed_at: executed ? new Date() : null
     }, {transaction: t});
 
-    return this.updateUserBalance(userId, t);
+    const balanceState = await this.updateUserBalance(userId, t);
+
+    return {
+      transaction,
+      ...balanceState
+    };
   }
 
   async decrease(userId, amount, reason, reasonData, executed, t) {
-    const normalizedAmount = normalizeAmount(amount);
+    const normalizedAmount = parseAmount(amount);
 
-    await Transaction.create({
+    const transaction = await Transaction.create({
       user_id: userId,
       amount: normalizedAmount,
       type: 'decrease',
       reason,
-      reason_data: reasonData,
-      executed_at: executed ? Date.now() : null
+      reason_data: reasonData || {},
+      executed_at: executed ? new Date() : null
     }, {transaction: t});
 
-    return this.updateUserBalance(userId, t);
+    const balanceState = await this.updateUserBalance(userId, t);
+
+    return {
+      transaction,
+      ...balanceState
+    };
   }
 
   async collect(userId) {
@@ -297,7 +323,7 @@ class TransactionsController {
       }
     );
 
-    const uncollectedTotal = uncollectedList.reduce((accum, item) => accum + item.amount, 0);
+    const uncollectedTotal = Money.sumAmounts(uncollectedList.map(item => item.amount));
     const lastCollection = collectedList[0] ? collectedList[0].executed_at : null;
 
     return { uncollectedTotal, lastCollection }
@@ -445,20 +471,18 @@ let Transactions = new TransactionsController();
 
 module.exports = Transactions;
 
-function normalizeAmount(value) {
-  const amount = Number(value);
-
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw AppError.badRequest('Amount must be greater than zero');
-  }
-
-  return Math.round(amount * 100) / 100;
-}
-
 function calculateBalance(transactions) {
   const total = transactions.reduce((accum, transaction) => {
     return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
   }, 0);
 
-  return Math.round(total * 100) / 100;
+  return Money.roundAmount(total);
+}
+
+function parseAmount(value) {
+  try {
+    return Money.normalizeAmount(value);
+  } catch (error) {
+    throw AppError.badRequest(error.message);
+  }
 }

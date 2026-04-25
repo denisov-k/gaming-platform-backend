@@ -1,14 +1,16 @@
+const { createMoneyColumn } = require("./helpers");
+
 module.exports = (sequelize, Sequelize) => {
   return sequelize.define("tasks", {
     name: {
-      type: Sequelize.STRING
+      type: Sequelize.STRING,
+      allowNull: false
     },
     link: {
-      type: Sequelize.STRING
+      type: Sequelize.STRING,
+      allowNull: false
     },
-    reward: {
-      type: Sequelize.INTEGER
-    },
+    reward: createMoneyColumn('reward', Sequelize),
     type: {
       type: Sequelize.ENUM('telegram', 'instagram', 'x', 'youtube'),
       allowNull: false,

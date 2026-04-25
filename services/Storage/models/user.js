@@ -1,39 +1,45 @@
-const {randomUUID} = require("crypto");
+const { createMoneyColumn } = require("./helpers");
+
 module.exports = (sequelize, Sequelize) => {
   return sequelize.define("users", {
     name: {
-      type: Sequelize.STRING
+      type: Sequelize.STRING,
+      allowNull: true
     },
     email: {
-      type: Sequelize.STRING
+      type: Sequelize.STRING,
+      allowNull: true,
+      validate: {
+        isEmail: true
+      }
     },
     photo_url: {
-      type: Sequelize.STRING
+      type: Sequelize.STRING,
+      allowNull: true
     },
     password_hash: {
-      type: Sequelize.STRING
+      type: Sequelize.STRING,
+      allowNull: true
     },
     telegram_id: {
-      type: Sequelize.BIGINT
+      type: Sequelize.BIGINT,
+      allowNull: true
     },
     referrer_id: {
-      type: Sequelize.INTEGER
+      type: Sequelize.INTEGER,
+      allowNull: true
     },
-    balance: {
-      type: Sequelize.FLOAT,
-      defaultValue: 0
-    },
-    unclaimed_balance: {
-      type: Sequelize.FLOAT,
-      defaultValue: 0
-    },
+    balance: createMoneyColumn('balance', Sequelize),
+    unclaimed_balance: createMoneyColumn('unclaimed_balance', Sequelize),
     rakeback: {
       type: Sequelize.INTEGER,
+      allowNull: false,
       defaultValue: 0
     },
     agency: {
       type: Sequelize.INTEGER,
+      allowNull: false,
       defaultValue: 0
-    },
+    }
   });
 };

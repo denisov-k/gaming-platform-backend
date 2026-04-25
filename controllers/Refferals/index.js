@@ -3,6 +3,7 @@ const Storage = require("../../services/Storage");
 const User = Storage.db.user;
 const ReffererLink = Storage.db.referrerLink;
 const Transaction = Storage.db.transaction;
+const Money = require("../../services/Money");
 
 class RefferalsController {
 
@@ -50,9 +51,7 @@ class RefferalsController {
         }
       })
 
-      const earnings = userTransactions.reduce((accum, item) => {
-        return accum + item.amount
-      }, 0);
+      const earnings = Money.sumAmounts(userTransactions.map(item => item.amount));
 
       mappedList.push({
         id: referral.id,

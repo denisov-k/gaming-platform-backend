@@ -1,38 +1,50 @@
 let router = require("express").Router();
 
 const Auth = require("../controllers/Auth");
+const { requireAuth, asyncHandler, validate } = require('../middleware');
+const z = require("../middleware/validate").z;
 
-const { requireAuth } = require('../middleware');
+const signUpSchema = z.object({
+  body: Auth.schemas.signUpSchema,
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-router.post("/sign_up", (req, res) => {
-  return Auth.signUp(req, res)
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+const signInSchema = z.object({
+  body: Auth.schemas.signInSchema,
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-router.post("/sign_in", (req, res) => {
-  return Auth.signIn(req, res)
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+const telegramSchema = z.object({
+  body: z.object({
+    tgData: z.string().min(1),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-router.post("/telegram", (req, res) => {
-  if (!req.body.tgData) return res.status(400).send({ error: "Missing tgData value" });
+const resetSchema = z.object({
+  body: Auth.schemas.passwordResetSchema,
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-  return Auth.telegram(req, res)
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+router.post("/sign_up", validate(signUpSchema), asyncHandler(async (req, res) => {
+  await Auth.signUp(req, res);
+}));
 
-router.post("/reset", (req, res) => {
-  return Auth.reset(req, res)
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+router.post("/sign_in", validate(signInSchema), asyncHandler(async (req, res) => {
+  await Auth.signIn(req, res);
+}));
+
+router.post("/telegram", validate(telegramSchema), asyncHandler(async (req, res) => {
+  await Auth.telegram(req, res);
+}));
+
+router.post("/reset", validate(resetSchema), asyncHandler(async (req, res) => {
+  await Auth.reset(req, res);
+}));
 
 /*
     router.post("/recovery", (req, res) => {
@@ -42,12 +54,12 @@ router.post("/reset", (req, res) => {
 
 router.use(requireAuth);
 
-router.get("/identify", (req, res) => {
-  return Auth.identify(req, res);
-});
+router.get("/identify", asyncHandler(async (req, res) => {
+  await Auth.identify(req, res);
+}));
 
-router.post("/sign_out", (req, res) => {
-  return Auth.signOut(req, res);
-});
+router.post("/sign_out", asyncHandler(async (req, res) => {
+  await Auth.signOut(req, res);
+}));
 
 module.exports = router;

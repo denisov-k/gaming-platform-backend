@@ -1,19 +1,24 @@
+const { createMoneyColumn } = require("./helpers");
+
 module.exports = (sequelize, Sequelize) => {
   return sequelize.define("transactions", {
     type: {
-      type: Sequelize.STRING
+      type: Sequelize.ENUM('increase', 'decrease'),
+      allowNull: false
     },
     reason: {
-      type: Sequelize.STRING
+      type: Sequelize.STRING,
+      allowNull: false
     },
     reason_data: {
-      type: Sequelize.JSONB
+      type: Sequelize.JSONB,
+      allowNull: false,
+      defaultValue: {}
     },
-    amount: {
-      type: Sequelize.FLOAT
-    },
+    amount: createMoneyColumn('amount', Sequelize),
     executed_at: {
-      type: Sequelize.DATE
+      type: Sequelize.DATE,
+      allowNull: true
     }
   });
 };
