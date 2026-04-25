@@ -1,0 +1,57 @@
+const express = require('express');
+const cors = require('cors');
+const cookieParser = require("cookie-parser");
+const swaggerUI = require("swagger-ui-express");
+const swaggerSpec = require("./swagger.json");
+const Config = require('./services/Config').data;
+const { requireAuth, requireAdmin, errorHandler } = require("./middleware");
+const Audit = require("./services/Audit");
+
+function createApp() {
+  const app = express();
+  const allowedOrigins = Config['http']['corsOrigins'] || [];
+  const corsConfig = {
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+
+      callback(new Error('Origin is not allowed by CORS'));
+    },
+    credentials: true,
+    exposedHeaders: ['set-cookie'],
+  };
+
+  app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
+  app.use(cors(corsConfig));
+  app.options('*', cors(corsConfig));
+
+  app.use(express.json());
+  app.use(express.urlencoded({extended: false}));
+  app.use(cookieParser());
+  app.use((req, _res, next) => {
+    Audit.log('http.request', req);
+    next();
+  });
+
+  app.use("/auth", require("./routes/auth"));
+  app.use("/api", require("./routes/api"));
+  app.use("/health", require("./routes/health"));
+  app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(swaggerSpec));
+
+  app.use("/games", requireAuth, require("./routes/games"));
+  app.use("/transactions", requireAuth, require("./routes/transactions"));
+  app.use("/refs", requireAuth, require("./routes/refferals"));
+  app.use("/tasks", requireAuth, require("./routes/tasks"));
+  app.use("/items", requireAuth, require("./routes/items"));
+  app.use("/admin", requireAuth, requireAdmin, require("./routes/admin"));
+
+  app.use(errorHandler);
+
+  return app;
+}
+
+module.exports = {
+  createApp
+};

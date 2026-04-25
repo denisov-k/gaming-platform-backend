@@ -1,0 +1,28 @@
+{
+  "storage": {
+    "host": "127.0.0.1",
+    "port": "5432",
+    "db": "platform_test",
+    "user": "postgres",
+    "password": "postgres",
+    "autoSync": false,
+    "syncForce": false,
+    "runSeeds": false
+  },
+  "http": {
+    "port": 0,
+    "corsOrigins": [
+      "http://localhost:8080",
+      "https://localhost:8080"
+    ]
+  },
+  "api": {
+    "secret": "test-api-secret"
+  },
+  "telegram": {
+    "secret": "test-telegram-secret"
+  },
+  "ton": {
+    "mnemonic": "test test test test test test test test test test test test test test test test test test test test test test test test"
+  }
+}

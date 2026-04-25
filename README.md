@@ -34,3 +34,13 @@ npm run migrate_money_dev
 npm run sync_dev
 ```
 
+## Tests
+
+Integration tests run against a dedicated PostgreSQL database and refuse to reset any database whose name does not contain `test`.
+
+```bash
+npm test
+```
+
+By default the script uses `DB_NAME=platform_test`. If your local credentials differ from `.env`, override `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` before running the suite.
+
