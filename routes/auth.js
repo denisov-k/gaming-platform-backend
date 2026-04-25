@@ -27,6 +27,13 @@ router.post("/telegram", (req, res) => {
     });
 })
 
+router.post("/reset", (req, res) => {
+  return Auth.reset(req, res)
+    .catch(err => {
+      res.status(500).send({ message: err.message });
+    });
+})
+
 /*
     router.post("/recovery", (req, res) => {
 

@@ -36,6 +36,10 @@ const signInSchema = z.object({
   password: z.string().min(1, 'Password is required')
 })
 
+const passwordResetSchema = z.object({
+  email: z.string().email('Invalid email address'),
+})
+
 class AuthController {
 
   async signUp(req, res) {
@@ -339,6 +343,24 @@ class AuthController {
       console.error('Signout error:', error)
       res.status(500).json({ error: 'Failed to sign out' })
     }
+  }
+
+  async reset(req, res) {
+    const result = passwordResetSchema.safeParse(req.body)
+    if (!result.success) {
+      res.status(400).json({
+        error: 'Validation failed',
+        details: result.error.errors.map(err => ({
+          path: err.path.join('.'),
+          message: err.message
+        }))
+      })
+      return
+    }
+
+    res.status(501).json({
+      error: 'Password reset is not available yet'
+    })
   }
 }
 
