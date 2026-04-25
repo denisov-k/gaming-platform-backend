@@ -4,7 +4,10 @@
     "port": "5432",
     "db": "platform",
     "user": "",
-    "password": ""
+    "password": "",
+    "autoSync": false,
+    "syncForce": false,
+    "runSeeds": false
   },
   "http": {
     "port": 3000,

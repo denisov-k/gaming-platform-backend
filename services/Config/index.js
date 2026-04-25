@@ -64,6 +64,16 @@ function getListEnv(name, fallback = []) {
     .filter(Boolean);
 }
 
+function getBooleanEnv(name, fallback = false) {
+  const value = process.env[name];
+
+  if (typeof value === 'undefined') {
+    return fallback;
+  }
+
+  return ['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase());
+}
+
 let Index = {
   data: null,
   rev: 'n/a',
@@ -85,6 +95,9 @@ let Index = {
         db: getEnv('DB_NAME', config.storage.db),
         user: getRequiredEnv('DB_USER', config.storage.user),
         password: getRequiredEnv('DB_PASSWORD', config.storage.password),
+        autoSync: getBooleanEnv('DB_AUTO_SYNC', config.storage.autoSync || false),
+        syncForce: getBooleanEnv('DB_SYNC_FORCE', config.storage.syncForce || false),
+        runSeeds: getBooleanEnv('DB_RUN_SEEDS', config.storage.runSeeds || false),
       },
       http: {
         ...config.http,

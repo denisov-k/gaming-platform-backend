@@ -2,22 +2,34 @@ const Config = require('../../services/Config').data['storage'];
 
 class StorageService {
   constructor(config) {
+    this.config = config;
     this.db = require('./db')(config);
     require('./hooks')(this);
   }
   async setup() {
-    await this.db.sequelize.sync({ force: false });
-    //await this.db.initial();
-    /*await this.db.sequelize.sync({ alter: true });
+    await this.db.sequelize.authenticate();
 
-    const isEmpty = !(await this.db.user.count());
+    if (this.config.autoSync) {
+      await this.syncSchema({ force: this.config.syncForce });
+    }
 
-    if (isEmpty)
-      await this.db.initial();*/
+    if (this.config.runSeeds) {
+      await this.seed();
+    }
   }
   async reset() {
-    await this.db.sequelize.sync({ force: true });
-    await this.db.initial();
+    await this.syncSchema({ force: true });
+    await this.seed({ force: true });
+  }
+  async syncSchema(options = {}) {
+    await this.db.sequelize.sync({
+      force: Boolean(options.force)
+    });
+  }
+  async seed(options = {}) {
+    await this.db.initial({
+      force: Boolean(options.force)
+    });
   }
 }
 

@@ -1,11 +1,22 @@
-async function initial() {
+async function initial(options = {}) {
   const devMode = process.env.NODE_ENV === 'development';
+  const force = Boolean(options.force);
 
   const Role = this.role;
   const Task = this.task;
   const User = this.user;
   const Game = this.game;
   const GameLink = this.gameLink;
+
+  if (!force) {
+    const hasRoles = await Role.count();
+    const hasTasks = await Task.count();
+    const hasGames = await Game.count();
+
+    if (hasRoles || hasTasks || hasGames) {
+      return;
+    }
+  }
 
   await Role.create({
     id: 1,
