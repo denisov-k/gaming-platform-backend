@@ -1,29 +1,22 @@
 const Storage = require("../../services/Storage");
 const Transactions = require("../Transactions");
+const GameAuth = require("../../services/GameAuth");
+const Audit = require("../../services/Audit");
 
 class APIController {
 
   async identify(req, res) {
     if (!req.query.token)
-      return res.status(500).send({ message: 'Missing token value' });
+      return res.status(400).send({ message: 'Missing token value' });
 
-    const session = await Storage.db.session.findOne({
-      where: {
-        token: req.query.token
-      }
-    })
+    let user;
 
-    if (!session)
-      return res.status(500).send({ message: 'Session not found' });
-
-    const user = await Storage.db.user.findOne({
-      where: {
-        id: session.user_id
-      }
-    })
-
-    if (!user)
-      return res.status(500).send({ message: 'User not found' });
+    try {
+      ({ user } = await GameAuth.resolveToken(req.query.token));
+    } catch (error) {
+      Audit.log('api.identify.denied', req, { error: error.message });
+      return res.status(401).send({ message: 'Invalid token' });
+    }
 
     const result = {
       id: user.id,
@@ -38,35 +31,24 @@ class APIController {
   }
 
   async transaction(req, res) {
-    console.log(req.body);
-
     const { token, type, value } = req.body;
     let result;
 
     if (!token)
-      return res.status(500).send({ message: 'Missing token value' });
+      return res.status(400).send({ message: 'Missing token value' });
     if (!type)
-      return res.status(500).send({ message: 'Missing type value' });
+      return res.status(400).send({ message: 'Missing type value' });
     if (!value)
-      return res.status(500).send({ message: 'Missing value' });
+      return res.status(400).send({ message: 'Missing value' });
 
-    const session = await Storage.db.session.findOne({
-      where: {
-        token: token
-      }
-    })
+    let user;
 
-    if (!session)
-      return res.status(500).send({ message: 'Session not found' });
-
-    const user = await Storage.db.user.findOne({
-      where: {
-        id: session.user_id
-      }
-    })
-
-    if (!user)
-      return res.status(500).send({ message: 'User not found' });
+    try {
+      ({ user } = await GameAuth.resolveToken(token));
+    } catch (error) {
+      Audit.log('api.transaction.denied', req, { error: error.message, type });
+      return res.status(401).send({ message: 'Invalid token' });
+    }
 
     if (type === 'purchase' && user.balance < value)
       return res.status(400).send({ message: 'Not enough funds' });
@@ -116,8 +98,9 @@ class APIController {
       }
     }
     else
-      return res.status(500).send({ message: 'Incorrect type' });
+      return res.status(400).send({ message: 'Incorrect type' });
 
+    Audit.log('api.transaction.accepted', req, { userId: user.id, type, value });
     res.send({ balance: result });
   }
 }

@@ -1,6 +1,7 @@
 let router = require("express").Router();
 
 const Games = require("../controllers/Games");
+const GameAuth = require("../services/GameAuth");
 
 router.get("/list", (req, res) => {
   return Games.getList()
@@ -17,7 +18,8 @@ router.get("/link", (req, res) => {
 
   return Games.getLink(req.query.id)
     .then(result => {
-      res.status(200).send({ link: result });
+      const token = GameAuth.createToken(req.session, req.user);
+      res.status(200).send({ link: result, token });
     })
     .catch(err => {
       res.status(500).send({ message: err.message });

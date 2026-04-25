@@ -3,19 +3,25 @@
     "host": "5.35.125.173",
     "port": "6432",
     "db": "platform-db",
-    "user": "admin",
-    "password": "PvCcYKJVEy8FHqpS4nWz9d"
+    "user": "",
+    "password": ""
   },
   "http": {
-    "port": 3000
+    "port": 3000,
+    "corsOrigins": [
+      "https://x.testtty.ru",
+      "https://testtty.ru",
+      "https://poker.frontend-platform.dev.cookies.games",
+      "https://poker.frontend-platform.stage.cookies.games"
+    ]
   },
   "api": {
-    "secret": "M6rBvNxRpUTkQY854yEasq"
+    "secret": ""
   },
   "telegram": {
-    "secret": "8256633839:AAGBBPznviANmJvWn3AaGmhWqxLbsjDPJaQ"
+    "secret": ""
   },
   "ton": {
-    "mnemonic": "tennis predict panther cost atom pretty differ unfold judge during today boss rifle element consider venue mule invest annual trip carry shy bike hunt"
+    "mnemonic": ""
   }
 }

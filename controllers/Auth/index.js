@@ -16,6 +16,7 @@ const { validate } = require('@tma.js/init-data-node');
 
 const { z, ZodError } = require('zod');
 const {Sequelize} = require("sequelize");
+const Audit = require('../../services/Audit');
 
 const signUpSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -117,6 +118,7 @@ class AuthController {
       }
 
       await createSessionAndSetCookie(req, res, user);
+      Audit.log('auth.sign_up.success', req, { createdUserId: user.id });
 
       res.json({
         id: user.id,
@@ -207,6 +209,7 @@ class AuthController {
       )*/
 
       await createSessionAndSetCookie(req, res, user);
+      Audit.log('auth.sign_in.success', req, { authenticatedUserId: user.id });
 
       res.json({
         id: user.id,
@@ -235,7 +238,7 @@ class AuthController {
     try {
       const token = req.cookies.session
       if (!token) {
-        res.json({ user: null })
+        res.json(null)
         return
       }
 
@@ -244,9 +247,9 @@ class AuthController {
         include: { model: User, include: Role }
       })
 
-      if (!session || session.expiresAt < new Date()) {
+      if (!session || session.expires_at < new Date()) {
         res.clearCookie('session')
-        res.json({ user: null })
+        res.json(null)
         return
       }
 
@@ -269,7 +272,6 @@ class AuthController {
         agency: session.user.agency,
         balance: session.user.balance || 0,
         unclaimed_balance: session.user.unclaimed_balance || 0,
-        token: token,
         wallet
       })
     } catch (error) {
@@ -304,6 +306,7 @@ class AuthController {
     }
 
     await createSessionAndSetCookie(req, res, user);
+    Audit.log('auth.telegram.success', req, { authenticatedUserId: user.id });
 
     return res.json({
       id: user.id,
@@ -330,6 +333,7 @@ class AuthController {
 
         res.clearCookie('session')
       }
+      Audit.log('auth.sign_out.success', req);
       res.json({ message: 'Signed out successfully' })
     } catch (error) {
       console.error('Signout error:', error)

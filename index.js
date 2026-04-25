@@ -5,13 +5,22 @@ const app = express();
 const listenWallet = require('./controllers/Wallet');
 const cors = require('cors');
 const cookieParser = require("cookie-parser");
-const { requireAuth } = require("./middleware");
+const { requireAuth, requireAdmin } = require("./middleware");
+const Audit = require("./services/Audit");
 
 const swaggerUI = require("swagger-ui-express");
 const swaggerSpec = require("./swagger.json")
 
+const allowedOrigins = Config['http']['corsOrigins'] || [];
 const corsConfig = {
-  origin: true,
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+
+    callback(new Error('Origin is not allowed by CORS'));
+  },
   credentials: true,
   exposedHeaders: ['set-cookie'],
 };
@@ -23,6 +32,10 @@ app.options('*', cors(corsConfig));
 app.use(express.json());
 app.use(express.urlencoded({extended: false}));
 app.use(cookieParser());
+app.use((req, _res, next) => {
+  Audit.log('http.request', req);
+  next();
+});
 
 const server = require('http').createServer(app);
 
@@ -37,7 +50,7 @@ app.use("/transactions", requireAuth, require("./routes/transactions"));
 app.use("/refs", requireAuth, require("./routes/refferals"));
 app.use("/tasks", requireAuth, require("./routes/tasks"));
 app.use("/items", requireAuth, require("./routes/items"));
-app.use("/admin", requireAuth, require("./routes/admin"));
+app.use("/admin", requireAuth, requireAdmin, require("./routes/admin"));
 
 
 async function start() {
