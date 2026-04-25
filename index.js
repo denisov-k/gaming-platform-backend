@@ -43,6 +43,7 @@ const httpPort = normalizePort(Config['http']['port'] || process.env.PORT || '30
 
 app.use("/auth", require("./routes/auth"));
 app.use("/api", require("./routes/api"));
+app.use("/health", require("./routes/health"));
 app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(swaggerSpec));
 
 app.use("/games", requireAuth, require("./routes/games"));
@@ -58,17 +59,29 @@ app.use(errorHandler);
 async function start() {
 
   await Storage.setup();
+  Audit.log('app.storage.ready', null, {
+    environment: process.env.NODE_ENV || 'development',
+    port: httpPort
+  });
   console.log('Postgres connected');
 
-  app.listen(httpPort, function () {
-    console.log('Socket-server started')
+  server.listen(httpPort, function () {
+    Audit.log('app.http.started', null, { port: httpPort });
+    console.log(`HTTP server started on port ${httpPort}`)
   });
 
-  listenWallet();
+  listenWallet().catch((error) => {
+    Audit.log('wallet.listener.crashed', null, { error: error.message || String(error) });
+    console.error(error);
+  });
   console.log('Transaction processing is activated')
 }
 
-start().then(() => {});
+start().catch((error) => {
+  Audit.log('app.start.failed', null, { error: error.message || String(error) });
+  console.error(error);
+  process.exit(1);
+});
 
 function normalizePort(val) {
   let port = parseInt(val, 10);

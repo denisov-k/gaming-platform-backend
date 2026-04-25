@@ -1,15 +1,11 @@
 let router = require("express").Router();
 
 const Items = require("../controllers/Items");
+const { asyncHandler } = require("../middleware");
 
-router.get("/list", (req, res) => {
-  return Items.getList(req.user.id)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+router.get("/list", asyncHandler(async (req, res) => {
+  const result = await Items.getList(req.user.id);
+  res.status(200).send(result);
+}));
 
 module.exports = router;
