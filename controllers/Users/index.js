@@ -2,6 +2,7 @@ const {Sequelize, Op} = require("sequelize");
 const Storage = require("../../services/Storage");
 const User = Storage.db.user;
 const Role = Storage.db.role;
+const AppError = require("../../services/HttpError");
 
 class UsersController {
 
@@ -17,7 +18,7 @@ class UsersController {
     })
 
     if (!user)
-      throw new Error('User not found');
+      throw AppError.notFound('User not found');
 
     if (roleId)
       user.role_id = roleId;
@@ -30,7 +31,7 @@ class UsersController {
     if (referrerId)
       user.referrer_id = referrerId;
 
-    user.save();
+    await user.save();
 
     return user
   }

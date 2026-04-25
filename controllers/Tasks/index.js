@@ -2,6 +2,7 @@ const Storage = require("../../services/Storage");
 const Transactions = require("../Transactions");
 const Task = Storage.db.task;
 const CompletedTask = Storage.db.completedTask;
+const AppError = require("../../services/HttpError");
 
 class TaskController {
 
@@ -31,13 +32,17 @@ class TaskController {
     });
 
     if (completedTask)
-      throw new Error('Task already completed');
+      throw AppError.conflict('Task already completed');
 
     const task = await Task.findOne({
       where: {
         id: taskId
       }
     });
+
+    if (!task) {
+      throw AppError.notFound('Task not found');
+    }
 
     await CompletedTask.create({
       user_id: userId,

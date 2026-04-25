@@ -1,27 +1,25 @@
 let router = require("express").Router();
 
 const Tasks = require("../controllers/Tasks");
+const { asyncHandler, validate } = require("../middleware");
+const z = require("../middleware/validate").z;
 
-router.get("/list", (req, res) => {
-  return Tasks.getTasks(req.user.id)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+const completeTaskSchema = z.object({
+  body: z.object({
+    task_id: z.coerce.number().int().positive(),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-router.post("/complete", (req, res) => {
-  if (typeof req.body.task_id === "undefined") return res.status(400).send({ error: "Missing task ID" });
+router.get("/list", asyncHandler(async (req, res) => {
+  const result = await Tasks.getTasks(req.user.id);
+  res.status(200).send(result);
+}));
 
-  return Tasks.complete(req.user.id, req.body.task_id)
-    .then(result => {
-      res.status(200).send({ result: "OK" });
-    })
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+router.post("/complete", validate(completeTaskSchema), asyncHandler(async (req, res) => {
+  await Tasks.complete(req.user.id, req.body.task_id);
+  res.status(200).send({ result: "OK" });
+}));
 
 module.exports = router;

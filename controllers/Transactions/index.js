@@ -5,6 +5,7 @@ const Transaction = Storage.db.transaction;
 const User = Storage.db.user;
 const Wallet = Storage.db.wallet;
 const sequelize = Storage.db.sequelize;
+const AppError = require("../../services/HttpError");
 
 const { mnemonicToWalletKey } = require("@ton/crypto");
 const { getHttpEndpoint } = require("@orbs-network/ton-access");
@@ -22,7 +23,7 @@ class TransactionsController {
 
     if (existingWallet)
       if (existingWallet.user_id !== userId)
-        throw new Error('Wallet is already using')
+        throw AppError.conflict('Wallet is already using')
       else
         return true;
 
@@ -78,11 +79,11 @@ class TransactionsController {
       })
 
       if (!user) {
-        throw new Error('User not found');
+        throw AppError.notFound('User not found');
       }
 
       if (user.balance < normalizedValue) {
-        throw new Error('The balance is insufficient');
+        throw AppError.conflict('The balance is insufficient');
       }
 
       const wallet = await Wallet.findOne({
@@ -93,7 +94,7 @@ class TransactionsController {
       })
 
       if (!wallet) {
-        throw new Error("User hasn't connected wallet");
+        throw AppError.badRequest("User hasn't connected wallet");
       }
 
       return this.decrease(user.id, normalizedValue, 'withdraw', { wallet_id: wallet.id }, false, transaction);
@@ -107,7 +108,7 @@ class TransactionsController {
       }
     })
     if (!wallet)
-      throw new Error(`Wallet with id ${transaction.wallet_id} is not exist`);
+      throw AppError.notFound(`Wallet with id ${transaction.wallet_id} does not exist`);
 
     try {
       await sendTon(wallet.address, transaction.amount);
@@ -164,7 +165,7 @@ class TransactionsController {
     const normalizedTarget = Number(to);
 
     if (!Number.isInteger(normalizedTarget) || normalizedTarget <= 0) {
-      throw new Error('The recipient does not exist');
+      throw AppError.badRequest('The recipient does not exist');
     }
 
     return sequelize.transaction(async (transaction) => {
@@ -177,11 +178,11 @@ class TransactionsController {
       });
 
       if (!userSource) {
-        throw new Error('User not found');
+        throw AppError.notFound('User not found');
       }
 
       if (userSource.balance < normalizedValue)
-        throw new Error('User balance is insufficient');
+        throw AppError.conflict('User balance is insufficient');
 
       const userDestination = await User.findOne({
         where: {
@@ -192,10 +193,10 @@ class TransactionsController {
       });
 
       if (!userDestination)
-        throw new Error('The recipient does not exist');
+        throw AppError.notFound('The recipient does not exist');
 
       if (userDestination.id === userSource.id)
-        throw new Error('The recipient and the sender are the same');
+        throw AppError.conflict('The recipient and the sender are the same');
 
       await this.decrease(from, normalizedValue, 'transfer', { destination: normalizedTarget }, true, transaction);
       return this.increase(normalizedTarget, normalizedValue, 'transfer', { source: from }, true, transaction);
@@ -448,7 +449,7 @@ function normalizeAmount(value) {
   const amount = Number(value);
 
   if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error('Amount must be greater than zero');
+    throw AppError.badRequest('Amount must be greater than zero');
   }
 
   return Math.round(amount * 100) / 100;

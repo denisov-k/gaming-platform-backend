@@ -1,66 +1,53 @@
 let router = require("express").Router();
-const { checkSchema } = require('express-validator');
 const Refferals = require("../controllers/Refferals");
 const Transactions = require("../controllers/Transactions");
+const { asyncHandler, validate } = require("../middleware");
+const z = require("../middleware/validate").z;
 
-router.get("/links", (req, res) => {
-  return Refferals.getLinksList(req.user.id, req.query.type)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+const referralTypeSchema = z.object({
+  body: z.object({}).optional().default({}),
+  params: z.object({}).optional().default({}),
+  query: z.object({
+    type: z.enum(['player', 'agent']).optional(),
+  }),
+});
 
-router.get("/referrals", (req, res) => {
-  return Refferals.getReferralsList(req.user.id, req.query.type)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+const createLinkSchema = z.object({
+  body: z.object({
+    rakeback: z.coerce.number().min(0).optional().nullable(),
+    commission: z.coerce.number().min(0).optional().nullable(),
+    reusable: z.coerce.boolean(),
+    type: z.enum(['player', 'agent']),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-router.get("/stats", (req, res) => {
-  return Transactions.getStats(req.user.id)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+router.get("/links", validate(referralTypeSchema), asyncHandler(async (req, res) => {
+  const result = await Refferals.getLinksList(req.user.id, req.query.type);
+  res.status(200).send(result);
+}));
 
-router.post("/create", (req, res) => {
+router.get("/referrals", validate(referralTypeSchema), asyncHandler(async (req, res) => {
+  const result = await Refferals.getReferralsList(req.user.id, req.query.type);
+  res.status(200).send(result);
+}));
 
-  checkSchema({
-    reusable: { isBoolean: true },
-    rakeback: { isNumeric: true },
-    commission: { isNumeric: true },
-  })
+router.get("/stats", asyncHandler(async (req, res) => {
+  const result = await Transactions.getStats(req.user.id);
+  res.status(200).send(result);
+}));
 
+router.post("/create", validate(createLinkSchema), asyncHandler(async (req, res) => {
   const { rakeback, commission, reusable, type } = req.body;
-
-  return Refferals.createLink(req.user.id, rakeback, commission, reusable, type)
-    .then(result => {
-      res.status(200).send({ link: result });
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+  const result = await Refferals.createLink(req.user.id, rakeback, commission, reusable, type);
+  res.status(200).send({ link: result });
+}));
 
 
-router.post("/collect", (req, res) => {
-  return Transactions.collect(req.user.id)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+router.post("/collect", asyncHandler(async (req, res) => {
+  const result = await Transactions.collect(req.user.id);
+  res.status(200).send(result);
+}));
 
 module.exports = router;

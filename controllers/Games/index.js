@@ -1,6 +1,7 @@
 const Storage = require("../../services/Storage");
 const Game = Storage.db.game;
 const GameLink = Storage.db.gameLink;
+const AppError = require("../../services/HttpError");
 
 class GameController {
 
@@ -24,7 +25,7 @@ class GameController {
     });
 
     if (!link)
-      throw new Error('Game with specified ID is not exist');
+      throw AppError.notFound('Game with specified ID does not exist');
 
     return link.value
   }

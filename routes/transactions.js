@@ -1,61 +1,61 @@
 let router = require("express").Router();
 const Transactions = require("../controllers/Transactions");
+const { asyncHandler, validate } = require("../middleware");
+const z = require("../middleware/validate").z;
 
-router.post("/connect_wallet", (req, res) => {
-  return Transactions.connectWallet(req.body.address, req.body.chain,
-    req.body.publicKey, req.body.walletStateInit, req.user.id)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+const connectWalletSchema = z.object({
+  body: z.object({
+    address: z.string().min(1),
+    chain: z.string().min(1),
+    publicKey: z.string().optional().nullable(),
+    walletStateInit: z.any().optional().nullable(),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-router.post("/deposit", (req, res) => {
-  return Transactions.getWalletForDeposit()
-    .then(result => {
-      res.status(200).send({ wallet: result });
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+const amountSchema = z.object({
+  value: z.coerce.number().positive(),
+});
 
-router.post("/withdraw", (req, res) => {
-  if (!Number.isFinite(Number(req.body.value)) || Number(req.body.value) <= 0)
-    return res.status(400).send({ message: 'Missing or incorrect value' });
+const withdrawSchema = z.object({
+  body: amountSchema,
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-  return Transactions.withdrawRequest(req.user.id, req.body.value)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+const transferSchema = z.object({
+  body: amountSchema.extend({
+    target: z.coerce.number().int().positive(),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
 
-router.post("/transfer", (req, res) => {
-  if (!Number.isFinite(Number(req.body.value)) || Number(req.body.value) <= 0)
-    return res.status(400).send({ message: 'Missing or incorrect value' });
+router.post("/connect_wallet", validate(connectWalletSchema), asyncHandler(async (req, res) => {
+  const result = await Transactions.connectWallet(req.body.address, req.body.chain,
+    req.body.publicKey, req.body.walletStateInit, req.user.id);
+  res.status(200).send(result);
+}));
 
-  return Transactions.transfer(req.user.id, req.body.target, req.body.value)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(400).send({ message: err.message });
-    });
-})
+router.post("/deposit", asyncHandler(async (_req, res) => {
+  const result = await Transactions.getWalletForDeposit();
+  res.status(200).send({ wallet: result });
+}));
 
-router.get("/history", (req, res) => {
-  return Transactions.getTransactions(req.user.id)
-    .then(result => {
-      res.status(200).send(result);
-    })
-    .catch(err => {
-      res.status(500).send({ message: err.message });
-    });
-})
+router.post("/withdraw", validate(withdrawSchema), asyncHandler(async (req, res) => {
+  const result = await Transactions.withdrawRequest(req.user.id, req.body.value);
+  res.status(200).send(result);
+}));
+
+router.post("/transfer", validate(transferSchema), asyncHandler(async (req, res) => {
+  const result = await Transactions.transfer(req.user.id, req.body.target, req.body.value);
+  res.status(200).send(result);
+}));
+
+router.get("/history", asyncHandler(async (req, res) => {
+  const result = await Transactions.getTransactions(req.user.id);
+  res.status(200).send(result);
+}));
 
 module.exports = router;

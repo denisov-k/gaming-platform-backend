@@ -5,7 +5,7 @@ const app = express();
 const listenWallet = require('./controllers/Wallet');
 const cors = require('cors');
 const cookieParser = require("cookie-parser");
-const { requireAuth, requireAdmin } = require("./middleware");
+const { requireAuth, requireAdmin, errorHandler } = require("./middleware");
 const Audit = require("./services/Audit");
 
 const swaggerUI = require("swagger-ui-express");
@@ -51,6 +51,8 @@ app.use("/refs", requireAuth, require("./routes/refferals"));
 app.use("/tasks", requireAuth, require("./routes/tasks"));
 app.use("/items", requireAuth, require("./routes/items"));
 app.use("/admin", requireAuth, requireAdmin, require("./routes/admin"));
+
+app.use(errorHandler);
 
 
 async function start() {
