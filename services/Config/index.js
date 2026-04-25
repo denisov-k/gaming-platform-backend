@@ -97,6 +97,7 @@ let Index = {
         password: getRequiredEnv('DB_PASSWORD', config.storage.password),
         autoSync: getBooleanEnv('DB_AUTO_SYNC', config.storage.autoSync || false),
         syncForce: getBooleanEnv('DB_SYNC_FORCE', config.storage.syncForce || false),
+        runMigrations: getBooleanEnv('DB_RUN_MIGRATIONS', config.storage.runMigrations || false),
         runSeeds: getBooleanEnv('DB_RUN_SEEDS', config.storage.runSeeds || false),
       },
       http: {

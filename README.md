@@ -20,17 +20,18 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 The backend no longer mutates the database schema automatically on startup by default.
 
+- `npm run migrate_dev` applies pending schema migrations for the development environment.
 - `npm run sync_dev` creates or updates tables for the development environment.
 - `npm run migrate_money_dev` converts existing money-related columns from float/integer storage to decimal storage without resetting the database.
 - `npm run seed_dev` inserts initial roles, tasks, users and game links if the database is empty.
 - `npm run reset_dev` force-recreates the schema and then seeds it.
 
-Runtime startup now only authenticates to PostgreSQL unless `DB_AUTO_SYNC=true` is set explicitly.
+Runtime startup now only authenticates to PostgreSQL unless `DB_AUTO_SYNC=true` or `DB_RUN_MIGRATIONS=true` is set explicitly.
 
 Recommended order for an existing development database:
 
 ```bash
-npm run migrate_money_dev
+npm run migrate_dev
 npm run sync_dev
 ```
 

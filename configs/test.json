@@ -7,6 +7,7 @@
     "password": "postgres",
     "autoSync": false,
     "syncForce": false,
+    "runMigrations": false,
     "runSeeds": false
   },
   "http": {

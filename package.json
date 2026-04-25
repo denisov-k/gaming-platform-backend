@@ -1,10 +1,12 @@
 {
   "name": "gaming-platform",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "main": "index.js",
   "scripts": {
     "dev": "cross-env NODE_ENV=development node ./index",
     "start": "cross-env NODE_ENV=production node ./index",
+    "migrate_dev": "cross-env NODE_ENV=development node ./migrate",
+    "migrate_prod": "cross-env NODE_ENV=production node ./migrate",
     "sync_dev": "cross-env NODE_ENV=development node ./sync",
     "sync_prod": "cross-env NODE_ENV=production node ./sync",
     "migrate_money_dev": "cross-env NODE_ENV=development node ./migrate-money-schema",
