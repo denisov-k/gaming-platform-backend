@@ -6,6 +6,7 @@ const Storage = require('../Storage');
 const Transactions = require('../../controllers/Transactions');
 const Audit = require('../Audit');
 const AppError = require('../HttpError');
+const Pricing = require('../Pricing');
 
 const User = Storage.db.user;
 const Transaction = Storage.db.transaction;
@@ -25,14 +26,16 @@ class TelegramPaymentsService {
     this.telegramClient = null;
   }
 
-  async createTopUpInvoice(user, amount) {
-    const normalizedAmount = normalizeInvoiceAmount(amount);
+  async createTopUpInvoice(user, balanceAmount) {
+    const quote = await Pricing.getQuote(balanceAmount);
+    const normalizedAmount = normalizeInvoiceAmount(quote.methods.stars.amount);
+    const normalizedBalanceAmount = Number(quote.balanceAmount);
 
     if (!user?.telegram_id) {
       throw AppError.conflict('Telegram account is required for invoice payments');
     }
 
-    const payload = buildInvoicePayload(user.id, normalizedAmount);
+    const payload = buildInvoicePayload(user.id, normalizedBalanceAmount, normalizedAmount);
 
     const invoiceUrl = await this.callBotApi('createInvoiceLink', {
       title: INVOICE_TITLE,
@@ -51,6 +54,7 @@ class TelegramPaymentsService {
     Audit.log('telegram.invoice.created', null, {
       userId: user.id,
       telegramId: user.telegram_id,
+      balanceAmount: normalizedBalanceAmount,
       amount: normalizedAmount,
       payload
     });
@@ -58,6 +62,7 @@ class TelegramPaymentsService {
     return {
       invoiceUrl,
       payload,
+      balanceAmount: normalizedBalanceAmount,
       amount: normalizedAmount,
       currency: INVOICE_CURRENCY
     };
@@ -206,8 +211,11 @@ class TelegramPaymentsService {
       return;
     }
 
-    const result = await Transactions.increase(user.id, invoice.amount, 'deposit', {
+    const result = await Transactions.increase(user.id, invoice.balanceAmount, 'deposit', {
       source: 'telegram_invoice',
+      balance_amount: invoice.balanceAmount,
+      payment_amount: invoice.amount,
+      payment_currency: INVOICE_CURRENCY,
       invoice_payload: payment.invoice_payload,
       telegram_payment_charge_id: payment.telegram_payment_charge_id,
       provider_payment_charge_id: payment.provider_payment_charge_id || null,
@@ -217,6 +225,7 @@ class TelegramPaymentsService {
     Audit.log('telegram.invoice.payment_applied', null, {
       userId: user.id,
       amount: invoice.amount,
+      balanceAmount: invoice.balanceAmount,
       chargeId: payment.telegram_payment_charge_id,
       balance: result.balance
     });
@@ -267,21 +276,31 @@ class TelegramPaymentsService {
   }
 }
 
-function buildInvoicePayload(userId, amount) {
-  return `${INVOICE_PREFIX}:${userId}:${amount}:${Date.now()}`;
+function buildInvoicePayload(userId, balanceAmount, amount) {
+  return `${INVOICE_PREFIX}:${userId}:${balanceAmount}:${amount}:${Date.now()}`;
 }
 
 function parseInvoicePayload(payload) {
-  const [prefix, userIdRaw, amountRaw] = String(payload || '').split(':');
+  const [prefix, userIdRaw, balanceAmountRaw, amountRaw] = String(payload || '').split(':');
   const userId = Number(userIdRaw);
+  const balanceAmount = Number(balanceAmountRaw);
   const amount = Number(amountRaw);
 
-  if (prefix !== INVOICE_PREFIX || !Number.isInteger(userId) || userId <= 0 || !Number.isInteger(amount) || amount <= 0) {
+  if (
+    prefix !== INVOICE_PREFIX ||
+    !Number.isInteger(userId) ||
+    userId <= 0 ||
+    !Number.isInteger(balanceAmount) ||
+    balanceAmount <= 0 ||
+    !Number.isInteger(amount) ||
+    amount <= 0
+  ) {
     throw AppError.badRequest('Invoice payload is invalid');
   }
 
   return {
     userId,
+    balanceAmount,
     amount
   };
 }

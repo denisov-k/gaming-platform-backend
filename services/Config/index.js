@@ -32,8 +32,21 @@ const DEFAULTS_BY_ENV = {
     telegram: {
       secret: ''
     },
+    cryptoBot: {
+      token: '',
+      apiBaseUrl: 'https://pay.crypt.bot/api',
+    },
+    pricing: {
+      balanceUnitUsdRate: 1,
+      starsPerBalanceUnit: 1,
+      starsUsdRate: 0.015,
+      coingeckoApiBaseUrl: 'https://api.coingecko.com/api/v3',
+      coingeckoApiKey: '',
+    },
     ton: {
-      mnemonic: ''
+      mnemonic: '',
+      network: 'testnet',
+      apiBaseUrl: 'https://testnet.toncenter.com/api/v3',
     }
   },
   production: {
@@ -63,8 +76,21 @@ const DEFAULTS_BY_ENV = {
     telegram: {
       secret: ''
     },
+    cryptoBot: {
+      token: '',
+      apiBaseUrl: 'https://pay.crypt.bot/api',
+    },
+    pricing: {
+      balanceUnitUsdRate: 1,
+      starsPerBalanceUnit: 1,
+      starsUsdRate: 0.015,
+      coingeckoApiBaseUrl: 'https://api.coingecko.com/api/v3',
+      coingeckoApiKey: '',
+    },
     ton: {
-      mnemonic: ''
+      mnemonic: '',
+      network: 'mainnet',
+      apiBaseUrl: 'https://toncenter.com/api/v3',
     }
   },
   test: {
@@ -94,8 +120,21 @@ const DEFAULTS_BY_ENV = {
     telegram: {
       secret: 'test-telegram-secret'
     },
+    cryptoBot: {
+      token: 'test-crypto-bot-token',
+      apiBaseUrl: 'https://pay.crypt.bot/api',
+    },
+    pricing: {
+      balanceUnitUsdRate: 1,
+      starsPerBalanceUnit: 1,
+      starsUsdRate: 0.015,
+      coingeckoApiBaseUrl: 'https://api.coingecko.com/api/v3',
+      coingeckoApiKey: '',
+    },
     ton: {
-      mnemonic: 'test test test test test test test test test test test test test test test test test test test test test test test test'
+      mnemonic: 'test test test test test test test test test test test test test test test test test test test test test test test test',
+      network: 'testnet',
+      apiBaseUrl: 'https://testnet.toncenter.com/api/v3',
     }
   }
 };
@@ -207,9 +246,24 @@ let Index = {
         ...config.telegram,
         secret: getRequiredEnv('TELEGRAM_BOT_TOKEN', config.telegram.secret),
       },
+      cryptoBot: {
+        ...config.cryptoBot,
+        token: getEnv('CRYPTO_BOT_TOKEN', config.cryptoBot.token),
+        apiBaseUrl: getEnv('CRYPTO_BOT_API_BASE_URL', config.cryptoBot.apiBaseUrl),
+      },
+      pricing: {
+        ...config.pricing,
+        balanceUnitUsdRate: Number(getEnv('BALANCE_UNIT_USD_RATE', config.pricing.balanceUnitUsdRate)),
+        starsPerBalanceUnit: Number(getEnv('STARS_PER_BALANCE_UNIT', config.pricing.starsPerBalanceUnit)),
+        starsUsdRate: Number(getEnv('STARS_USD_RATE', config.pricing.starsUsdRate)),
+        coingeckoApiBaseUrl: getEnv('COINGECKO_API_BASE_URL', config.pricing.coingeckoApiBaseUrl),
+        coingeckoApiKey: getEnv('COINGECKO_API_KEY', config.pricing.coingeckoApiKey),
+      },
       ton: {
         ...config.ton,
         mnemonic: getRequiredEnv('TON_MNEMONIC', config.ton.mnemonic),
+        network: getEnv('TON_NETWORK', config.ton.network),
+        apiBaseUrl: getEnv('TON_API_BASE_URL', config.ton.apiBaseUrl),
       }
     };
   }

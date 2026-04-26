@@ -304,9 +304,9 @@
         }
       }
     },
-    "/transactions/connect_wallet": {
+    "/transactions/deposit": {
       "post": {
-        "summary": "Connect TON wallet",
+        "summary": "Create Telegram Stars invoice",
         "tags": ["Transactions"],
         "requestBody": {
           "required": true,
@@ -315,17 +315,8 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "address": {
-                    "type": "string"
-                  },
-                  "chain": {
+                  "value": {
                     "type": "number"
-                  },
-                  "publicKey": {
-                    "type": "string"
-                  },
-                  "walletStateInit": {
-                    "type": "string"
                   }
                 }
               }
@@ -344,9 +335,9 @@
         }
       }
     },
-    "/transactions/deposit": {
+    "/transactions/wallet/connect": {
       "post": {
-        "summary": "Deposit",
+        "summary": "Bind TON wallet to user account",
         "tags": ["Transactions"],
         "requestBody": {
           "required": true,
@@ -355,9 +346,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "amount": {
-                    "type": "number"
-                  }
+                  "address": { "type": "string" },
+                  "chain": { "type": "number" },
+                  "publicKey": { "type": "string" },
+                  "walletStateInit": { "type": "string" }
                 }
               }
             }
@@ -366,18 +358,65 @@
         "responses": {
           "200": {
             "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
+            "content": { "application/json": { "schema": {} } }
+          }
+        }
+      }
+    },
+    "/transactions/deposit/wallet": {
+      "post": {
+        "summary": "Create wallet top-up request",
+        "tags": ["Transactions"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "value": { "type": "number" }
+                }
               }
             }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": { "application/json": { "schema": {} } }
+          }
+        }
+      }
+    },
+    "/transactions/deposit/cryptobot": {
+      "post": {
+        "summary": "Create Crypto Bot invoice",
+        "tags": ["Transactions"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "value": { "type": "number" },
+                  "asset": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": { "application/json": { "schema": {} } }
           }
         }
       }
     },
     "/transactions/withdraw": {
       "post": {
-        "summary": "Withdraw",
+        "summary": "Create moderated withdraw request",
         "tags": ["Transactions"],
         "requestBody": {
           "required": true,
@@ -386,8 +425,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "amount": {
+                  "value": {
                     "type": "number"
+                  },
+                  "address": {
+                    "type": "string"
                   }
                 }
               }
@@ -442,7 +484,38 @@
     },
     "/admin/transactions/execute": {
       "post": {
-        "summary": "Execute transaction",
+        "summary": "Approve and execute transaction",
+        "tags": ["Admin"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/transactions/reject": {
+      "post": {
+        "summary": "Reject withdraw request",
         "tags": ["Admin"],
         "requestBody": {
           "required": true,

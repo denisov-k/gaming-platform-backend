@@ -7,50 +7,24 @@ const Wallet = Storage.db.wallet;
 const sequelize = Storage.db.sequelize;
 const AppError = require("../../services/HttpError");
 const Money = require("../../services/Money");
+const Pricing = require("../../services/Pricing");
 
 const { mnemonicToWalletKey } = require("@ton/crypto");
 const { getHttpEndpoint } = require("@orbs-network/ton-access");
-const { TonClient, WalletContractV3R2, Address, internal, beginCell } = require("@ton/ton");
+const { TonClient, WalletContractV3R2, internal } = require("@ton/ton");
+
+const WITHDRAW_REASON = 'withdraw';
+const WITHDRAW_REFUND_REASON = 'withdraw_refund';
+const DEPOSIT_REASON = 'deposit';
+const WALLET_DEPOSIT_REASON = 'deposit_wallet';
+const CRYPTOBOT_DEPOSIT_REASON = 'deposit_cryptobot';
+const WITHDRAW_STATUS_PENDING = 'pending';
+const WITHDRAW_STATUS_COMPLETED = 'completed';
+const WITHDRAW_STATUS_REJECTED = 'rejected';
 
 class TransactionsController {
 
-  async connectWallet(address, chain, publicKey, walletStateInit, userId) {
-
-    const existingWallet = await Wallet.findOne({
-      where: {
-        address: address.toLowerCase(),
-      }
-    })
-
-    if (existingWallet)
-      if (existingWallet.user_id !== userId)
-        throw AppError.conflict('Wallet is already using')
-      else
-        return true;
-
-
-    const wallet = {
-      address: address.toLowerCase(),
-      chain, publicKey,
-      walletStateInit,
-      user_id: userId
-    };
-    await Storage.db.wallet.create(wallet)
-
-    await this.updateUserBalance(userId);
-
-    return true;
-  }
-
-  async getWalletForDeposit() {
-    const mnemonic = require('../../services/Config').data['ton']['mnemonic'];
-    const key = await mnemonicToWalletKey(mnemonic.split(" "));
-    const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
-
-    return wallet.address.toString({ bounceable: false, testOnly: true, urlSafe: false });
-  }
-
-  async execute(id) {
+  async execute(id, moderatorId = null) {
     const transactionId = Number(id);
 
     if (!Number.isInteger(transactionId) || transactionId <= 0) {
@@ -67,12 +41,52 @@ class TransactionsController {
       throw AppError.notFound('Transaction not found');
     }
 
-    if (transaction.executed_at) {
-      throw AppError.conflict('Transaction has already been executed');
+    if (transaction.reason === WITHDRAW_REASON) {
+      return sequelize.transaction(async (dbTransaction) => {
+        const lockedTransaction = await Transaction.findOne({
+          where: {
+            id: transactionId
+          },
+          transaction: dbTransaction,
+          lock: dbTransaction.LOCK.UPDATE
+        });
+
+        if (!lockedTransaction) {
+          throw AppError.notFound('Transaction not found');
+        }
+
+        const withdrawStatus = getWithdrawStatus(lockedTransaction);
+
+        if (withdrawStatus === WITHDRAW_STATUS_REJECTED) {
+          throw AppError.conflict('Withdraw request has already been rejected');
+        }
+
+        if (withdrawStatus === WITHDRAW_STATUS_COMPLETED) {
+          throw AppError.conflict('Withdraw request has already been completed');
+        }
+
+        await this.withdraw(lockedTransaction);
+
+        lockedTransaction.reason_data = {
+          ...lockedTransaction.reason_data,
+          status: WITHDRAW_STATUS_COMPLETED,
+          approved_at: new Date().toISOString(),
+          approved_by: moderatorId,
+        };
+
+        await lockedTransaction.save({ transaction: dbTransaction });
+
+        const balanceState = await this.updateUserBalance(lockedTransaction.user_id, dbTransaction);
+
+        return {
+          transaction: serializeTransaction(lockedTransaction),
+          ...balanceState
+        };
+      });
     }
 
-    if (transaction.type === 'decrease' && transaction.reason === 'withdraw') {
-      await this.withdraw(transaction);
+    if (transaction.executed_at) {
+      throw AppError.conflict('Transaction has already been executed');
     }
 
     transaction.executed_at = new Date();
@@ -81,8 +95,271 @@ class TransactionsController {
     return this.updateUserBalance(transaction.user_id);
   }
 
-  async withdrawRequest(userId, value) {
+  async reject(id, moderatorId = null) {
+    const transactionId = Number(id);
+
+    if (!Number.isInteger(transactionId) || transactionId <= 0) {
+      throw AppError.badRequest('Transaction ID is invalid');
+    }
+
+    return sequelize.transaction(async (dbTransaction) => {
+      const transaction = await Transaction.findOne({
+        where: {
+          id: transactionId
+        },
+        transaction: dbTransaction,
+        lock: dbTransaction.LOCK.UPDATE
+      });
+
+      if (!transaction) {
+        throw AppError.notFound('Transaction not found');
+      }
+
+      if (transaction.reason !== WITHDRAW_REASON) {
+        throw AppError.conflict('Only withdraw requests can be rejected');
+      }
+
+      const withdrawStatus = getWithdrawStatus(transaction);
+
+      if (withdrawStatus === WITHDRAW_STATUS_REJECTED) {
+        throw AppError.conflict('Withdraw request has already been rejected');
+      }
+
+      if (withdrawStatus === WITHDRAW_STATUS_COMPLETED) {
+        throw AppError.conflict('Withdraw request has already been completed');
+      }
+
+      transaction.reason_data = {
+        ...transaction.reason_data,
+        status: WITHDRAW_STATUS_REJECTED,
+        rejected_at: new Date().toISOString(),
+        rejected_by: moderatorId,
+      };
+
+      await transaction.save({ transaction: dbTransaction });
+
+      const refund = await this.increase(
+        transaction.user_id,
+        transaction.amount,
+        WITHDRAW_REFUND_REASON,
+        {
+          request_id: transaction.id,
+          payout_address: transaction.reason_data?.payout_address || null,
+          status: WITHDRAW_STATUS_COMPLETED,
+          refunded_at: new Date().toISOString(),
+          refunded_by: moderatorId,
+        },
+        true,
+        dbTransaction
+      );
+
+      return {
+        request: serializeTransaction(transaction),
+        refund: serializeTransaction(refund.transaction),
+        balance: refund.balance,
+        unclaimed_balance: refund.unclaimed_balance
+      };
+    });
+  }
+
+  async connectWallet(userId, payload) {
+    const address = parsePayoutAddress(payload?.address);
+    const chain = Number(payload?.chain);
+    const publicKey = String(payload?.publicKey || '').trim();
+    const walletStateInit = String(payload?.walletStateInit || '').trim();
+
+    if (!Number.isInteger(chain)) {
+      throw AppError.badRequest('Wallet chain is invalid');
+    }
+
+    if (!publicKey) {
+      throw AppError.badRequest('Wallet public key is required');
+    }
+
+    if (!walletStateInit) {
+      throw AppError.badRequest('Wallet state init is required');
+    }
+
+    const existingWallet = await Wallet.findOne({
+      where: {
+        user_id: userId
+      }
+    });
+
+    if (existingWallet) {
+      existingWallet.address = address;
+      existingWallet.chain = chain;
+      existingWallet.publicKey = publicKey;
+      existingWallet.walletStateInit = walletStateInit;
+      await existingWallet.save();
+      return existingWallet;
+    }
+
+    return Wallet.create({
+      user_id: userId,
+      address,
+      chain,
+      publicKey,
+      walletStateInit
+    });
+  }
+
+  async createWalletDepositRequest(userId, balanceAmount) {
+    const quote = await Pricing.getQuote(balanceAmount);
+    const normalizedBalanceAmount = parseAmount(quote.balanceAmount);
+    const walletPaymentAmount = Money.roundAmount(quote.methods.wallet.amount);
+    const wallet = await Wallet.findOne({
+      where: {
+        user_id: userId
+      }
+    });
+
+    if (!wallet) {
+      throw AppError.conflict('Connect a TON wallet before using wallet top-up');
+    }
+
+    const treasuryAddress = await this.getTreasuryAddress();
+    const memo = buildWalletDepositMemo(userId);
+
+    const transaction = await Transaction.create({
+      user_id: userId,
+      amount: normalizedBalanceAmount,
+      type: 'increase',
+      reason: WALLET_DEPOSIT_REASON,
+      reason_data: {
+        status: WITHDRAW_STATUS_PENDING,
+        source: 'wallet',
+        wallet_address: wallet.address,
+        memo,
+        treasury_address: treasuryAddress,
+        payment_amount: walletPaymentAmount,
+        payment_currency: 'TON',
+        requested_at: new Date().toISOString(),
+      },
+      executed_at: null
+    });
+
+    return {
+      transaction: serializeTransaction(transaction),
+      balanceAmount: normalizedBalanceAmount,
+      paymentAmount: walletPaymentAmount,
+      paymentCurrency: 'TON',
+      treasuryAddress,
+      memo,
+    };
+  }
+
+  async createCryptoBotDepositRequest(userId, balanceAmount, amount, asset, invoice) {
+    const normalizedBalanceAmount = parseAmount(balanceAmount);
+    const normalizedAsset = String(asset || '').trim().toUpperCase();
+    const paymentAmount = Money.roundAmount(amount);
+
+    if (!normalizedAsset) {
+      throw AppError.badRequest('Asset is required');
+    }
+
+    const transaction = await Transaction.create({
+      user_id: userId,
+      amount: normalizedBalanceAmount,
+      type: 'increase',
+      reason: CRYPTOBOT_DEPOSIT_REASON,
+      reason_data: {
+        status: WITHDRAW_STATUS_PENDING,
+        source: 'cryptobot',
+        asset: normalizedAsset,
+        payment_amount: paymentAmount,
+        payment_currency: normalizedAsset,
+        invoice_id: invoice.invoice_id,
+        pay_url: invoice.pay_url || null,
+        mini_app_invoice_url: invoice.mini_app_invoice_url || null,
+        web_app_invoice_url: invoice.web_app_invoice_url || null,
+        requested_at: new Date().toISOString(),
+      },
+      executed_at: null
+    });
+
+    return {
+      transaction: serializeTransaction(transaction),
+      balanceAmount: normalizedBalanceAmount,
+      paymentAmount,
+      paymentCurrency: normalizedAsset,
+      invoice,
+    };
+  }
+
+  async applyPendingDepositById(transactionId, reasonDataPatch = {}) {
+    return sequelize.transaction(async (dbTransaction) => {
+      const transaction = await Transaction.findOne({
+        where: {
+          id: transactionId
+        },
+        transaction: dbTransaction,
+        lock: dbTransaction.LOCK.UPDATE
+      });
+
+      if (!transaction) {
+        throw AppError.notFound('Transaction not found');
+      }
+
+      if (![WALLET_DEPOSIT_REASON, CRYPTOBOT_DEPOSIT_REASON].includes(transaction.reason)) {
+        throw AppError.conflict('Transaction is not a pending deposit request');
+      }
+
+      if (transaction.executed_at) {
+        return {
+          transaction: serializeTransaction(transaction),
+          ...(await this.updateUserBalance(transaction.user_id, dbTransaction))
+        };
+      }
+
+      transaction.executed_at = new Date();
+      transaction.reason_data = {
+        ...transaction.reason_data,
+        ...reasonDataPatch,
+        status: WITHDRAW_STATUS_COMPLETED,
+      };
+      await transaction.save({ transaction: dbTransaction });
+
+      const balanceState = await this.updateUserBalance(transaction.user_id, dbTransaction);
+
+      return {
+        transaction: serializeTransaction(transaction),
+        ...balanceState
+      };
+    });
+  }
+
+  async getPendingWalletDepositRequests() {
+    return Transaction.findAll({
+      where: {
+        reason: WALLET_DEPOSIT_REASON,
+        executed_at: {
+          [Op.is]: null
+        }
+      }
+    });
+  }
+
+  async getPendingCryptoBotDepositRequests() {
+    return Transaction.findAll({
+      where: {
+        reason: CRYPTOBOT_DEPOSIT_REASON,
+        executed_at: {
+          [Op.is]: null
+        }
+      }
+    });
+  }
+
+  async getTreasuryAddress() {
+    const key = await mnemonicToWalletKey(Config.mnemonic.split(" "));
+    const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
+    return wallet.address.toString();
+  }
+
+  async withdrawRequest(userId, value, address) {
     const normalizedValue = parseAmount(value);
+    const payoutAddress = parsePayoutAddress(address);
 
     return sequelize.transaction(async (transaction) => {
       const user = await User.findOne({
@@ -101,79 +378,39 @@ class TransactionsController {
         throw AppError.conflict('The balance is insufficient');
       }
 
-      const wallet = await Wallet.findOne({
-        where: {
-          user_id: userId
+      const result = await this.decrease(
+        user.id,
+        normalizedValue,
+        WITHDRAW_REASON,
+        {
+          payout_address: payoutAddress,
+          status: WITHDRAW_STATUS_PENDING,
+          requested_at: new Date().toISOString(),
         },
+        true,
         transaction
-      })
+      );
 
-      if (!wallet) {
-        throw AppError.badRequest("User hasn't connected wallet");
-      }
-
-      return this.decrease(user.id, normalizedValue, 'withdraw', { wallet_id: wallet.id }, false, transaction);
+      return {
+        ...result,
+        transaction: serializeTransaction(result.transaction)
+      };
     });
   }
 
   async withdraw(transaction) {
-    const wallet = await Wallet.findOne({
-      where: {
-        id: transaction.reason_data.wallet_id
-      }
-    })
-    if (!wallet)
-      throw AppError.notFound(`Wallet with id ${transaction.reason_data.wallet_id} does not exist`);
+    const payoutAddress = transaction.reason_data?.payout_address;
+
+    if (!payoutAddress) {
+      throw AppError.badRequest('Withdraw request payout address is missing');
+    }
 
     try {
-      await sendTon(wallet.address, transaction.amount);
+      await sendTon(payoutAddress, transaction.amount);
     } catch (err) {
       console.error(err);
       throw err;
     }
-  }
-
-  async deposit(address, value, reasonData) {
-    const normalizedValue = parseAmount(value);
-    const normalizedAddress = String(address).toLowerCase();
-
-    if (reasonData?.hash) {
-      const existingTransaction = await Transaction.findOne({
-        where: {
-          reason: 'deposit',
-          [Op.and]: [
-            Sequelize.where(Sequelize.json('reason_data.hash'), reasonData.hash)
-          ]
-        }
-      });
-
-      if (existingTransaction) {
-        return this.updateUserBalance(existingTransaction.user_id);
-      }
-    }
-
-    const wallet = await Wallet.findOne({
-      where: {
-        address: normalizedAddress
-      }
-    })
-
-    if (!wallet) {
-      console.warn(`Wallet with address ${normalizedAddress} does not exist`);
-      return null;
-    }
-
-    return this.increase(wallet.user_id, normalizedValue, 'deposit', reasonData, true);
-  }
-
-  async getLastDeposit(){
-    return await Transaction.findOne({
-      where: {
-        type: "increase",
-        reason: "deposit"
-      },
-      order: [[Sequelize.col("id"), "DESC"]],
-    });
   }
 
   async transfer(from, to, value) {
@@ -220,15 +457,18 @@ class TransactionsController {
   }
 
   async getTransactions(userId) {
-    return await Transaction.findAll({
+    const transactions = await Transaction.findAll({
       where: {
         user_id: userId
       }
     });
+
+    return transactions.map(serializeTransaction);
   }
 
   async getAllTransactions() {
-    return await Transaction.findAll();
+    const transactions = await Transaction.findAll();
+    return transactions.map(serializeTransaction);
   }
 
   async increase(userId, amount, reason, reasonData, executed, t) {
@@ -344,6 +584,9 @@ class TransactionsController {
     const pendingTransactions = await Storage.db.transaction.findAll({
       where: {
         user_id: userId,
+        reason: {
+          [Op.in]: ['rakeback', 'agency']
+        },
         executed_at: {
           [Op.is]: null
         }
@@ -430,8 +673,7 @@ async function sendTon(to, value) {
   const key = await mnemonicToWalletKey(mnemonic.split(" "));
   const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
 
-  // initialize ton rpc client on testnet
-  const endpoint = await getHttpEndpoint({ network: "testnet" });
+  const endpoint = await getHttpEndpoint({ network: Config.network || "testnet" });
   const client = new TonClient({ endpoint });
 
   // make sure wallet is deployed
@@ -485,4 +727,43 @@ function parseAmount(value) {
   } catch (error) {
     throw AppError.badRequest(error.message);
   }
+}
+
+function parsePayoutAddress(value) {
+  const address = String(value || '').trim();
+
+  if (address.length < 16) {
+    throw AppError.badRequest('TON address is invalid');
+  }
+
+  return address;
+}
+
+function getWithdrawStatus(transaction) {
+  if (transaction.reason !== WITHDRAW_REASON) {
+    return transaction.executed_at ? WITHDRAW_STATUS_COMPLETED : WITHDRAW_STATUS_PENDING;
+  }
+
+  return transaction.reason_data?.status || WITHDRAW_STATUS_PENDING;
+}
+
+function getTransactionStatus(transaction) {
+  if (transaction.reason === WITHDRAW_REASON) {
+    return getWithdrawStatus(transaction);
+  }
+
+  return transaction.executed_at ? WITHDRAW_STATUS_COMPLETED : WITHDRAW_STATUS_PENDING;
+}
+
+function serializeTransaction(transaction) {
+  const payload = transaction.toJSON();
+
+  return {
+    ...payload,
+    status: getTransactionStatus(transaction)
+  };
+}
+
+function buildWalletDepositMemo(userId) {
+  return `topup:${userId}:${Date.now()}`;
 }

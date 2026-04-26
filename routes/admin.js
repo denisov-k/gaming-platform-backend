@@ -24,6 +24,8 @@ const executeTransactionSchema = z.object({
   query: z.object({}).optional().default({}),
 });
 
+const rejectTransactionSchema = executeTransactionSchema;
+
 const updateUserSchema = z.object({
   body: z.object({
     user_id: z.coerce.number().int().positive(),
@@ -53,7 +55,12 @@ router.post("/transactions", validate(adminTransactionSchema), asyncHandler(asyn
 }));
 
 router.post("/transactions/execute", validate(executeTransactionSchema), asyncHandler(async (req, res) => {
-  const result = await Transactions.execute(req.body.id);
+  const result = await Transactions.execute(req.body.id, req.user.id);
+  res.status(200).send(result);
+}));
+
+router.post("/transactions/reject", validate(rejectTransactionSchema), asyncHandler(async (req, res) => {
+  const result = await Transactions.reject(req.body.id, req.user.id);
   res.status(200).send(result);
 }));
 

@@ -1,77 +1,124 @@
-const Transactions = require('../../controllers/Transactions');
 const axios = require('axios');
+
+const Transactions = require('../../controllers/Transactions');
 const Audit = require('../../services/Audit');
+const Config = require('../../services/Config').data.ton;
 
 const POLL_INTERVAL_MS = 5000;
+const MAX_TRANSACTIONS = 100;
 
-module.exports = async function () {
+let lastProcessedLt = null;
+let isPolling = false;
 
-  async function getTransactions(account, limit, lt) {
-    const transport = axios.create();
+async function getTransactions(account) {
+  const transport = axios.create({
+    baseURL: Config.apiBaseUrl,
+    timeout: 30000,
+  });
 
-    return transport.get('https://testnet.toncenter.com/api/v3/transactions', {
-      params:
-        {
-          account,
-          limit,
-          offset: 0,
-          start_lt: lt,
-          sort: "desc"
-        }
-    }).then(res => res.data.transactions);
+  const response = await transport.get('/transactions', {
+    params: {
+      account,
+      limit: MAX_TRANSACTIONS,
+      offset: 0,
+      sort: 'desc'
+    }
+  });
+
+  return response.data?.transactions || [];
+}
+
+module.exports = async function startWalletListener() {
+  if (isPolling) {
+    return;
   }
 
-  const address = await Transactions.getWalletForDeposit();
-  Audit.log('wallet.listener.started', null, { address });
+  isPolling = true;
+  const treasuryAddress = await Transactions.getTreasuryAddress();
+  Audit.log('wallet.listener.started', null, { address: treasuryAddress });
 
-  async function checkTransactions() {
-    let history = [];
-    const lastDeposit = await Transactions.getLastDeposit();
-
+  const checkTransactions = async () => {
     try {
-      if (lastDeposit)
-        history = await getTransactions(address, 100, lastDeposit.reason_data.lt);
-      else
-        //history = await tonweb.getTransactions(address, 100);
-        history = await getTransactions(address, 100);
-    } catch (e) {
-      Audit.log('wallet.listener.fetch_failed', null, { error: e.message || String(e) });
-      setTimeout(checkTransactions, POLL_INTERVAL_MS);
-      return;
-    }
+      const history = await getTransactions(treasuryAddress);
+      const pendingTransactions = await Transactions.getPendingWalletDepositRequests();
+      const pendingByMemo = new Map(
+        pendingTransactions.map((transaction) => [transaction.reason_data?.memo, transaction])
+      );
 
-    history.pop();
+      const orderedHistory = [...history].reverse();
 
-    try {
-      for (const transaction of history.reverse()) {
-        if (!transaction.in_msg.source)
+      for (const blockchainTransaction of orderedHistory) {
+        const lt = Number(blockchainTransaction.lt);
+
+        if (Number.isFinite(lastProcessedLt) && lt <= lastProcessedLt) {
           continue;
-
-        const value = Number(transaction.in_msg.value) / 1000000000;
-        const address = transaction.in_msg.source.toLowerCase();
-        const reason = {
-          lt: transaction.lt,
-          hash: transaction.hash,
-          source: address
-        };
-
-        if (value <= 0)
-          continue;
-
-        try {
-          await Transactions.deposit(address, value, reason);
-        } catch (error) {
-          Audit.log('wallet.listener.deposit_failed', null, {
-            error: error.message || String(error),
-            hash: transaction.hash,
-            source: address
-          });
         }
+
+        const value = Number(blockchainTransaction.in_msg?.value || 0) / 1_000_000_000;
+        const memo = extractComment(blockchainTransaction);
+
+        if (!memo || value <= 0) {
+          lastProcessedLt = lt;
+          continue;
+        }
+
+        const pendingTransaction = pendingByMemo.get(memo);
+
+        if (!pendingTransaction) {
+          lastProcessedLt = lt;
+          continue;
+        }
+
+        if (Number(pendingTransaction.reason_data?.payment_amount || pendingTransaction.amount) !== Number(value)) {
+          Audit.log('wallet.listener.amount_mismatch', null, {
+            transactionId: pendingTransaction.id,
+            memo,
+            expectedAmount: pendingTransaction.reason_data?.payment_amount || pendingTransaction.amount,
+            actualAmount: value,
+          });
+          lastProcessedLt = lt;
+          continue;
+        }
+
+        await Transactions.applyPendingDepositById(pendingTransaction.id, {
+          source: 'wallet',
+          status: 'completed',
+          paid_at: new Date().toISOString(),
+          tx_hash: blockchainTransaction.hash,
+          lt,
+          source_address: blockchainTransaction.in_msg?.source || null,
+        });
+
+        lastProcessedLt = lt;
+
+        Audit.log('wallet.listener.deposit_applied', null, {
+          transactionId: pendingTransaction.id,
+          userId: pendingTransaction.user_id,
+          memo,
+          hash: blockchainTransaction.hash,
+        });
       }
+    } catch (error) {
+      Audit.log('wallet.listener.fetch_failed', null, { error: error.message || String(error) });
     } finally {
       setTimeout(checkTransactions, POLL_INTERVAL_MS);
     }
-  }
+  };
 
   return checkTransactions();
+};
+
+function extractComment(transaction) {
+  const decodedComment =
+    transaction.in_msg?.decoded_body?.comment ||
+    transaction.in_msg?.message_content?.decoded?.comment ||
+    transaction.in_msg?.message_content?.body ||
+    transaction.in_msg?.msg_data?.text ||
+    null;
+
+  if (!decodedComment) {
+    return null;
+  }
+
+  return String(decodedComment).trim();
 }

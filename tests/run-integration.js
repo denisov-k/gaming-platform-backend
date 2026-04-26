@@ -11,6 +11,8 @@ let server;
 let http;
 let Transactions;
 let TelegramPayments;
+let CryptoBotPayments;
+let Pricing;
 const results = [];
 
 function uniqueEmail(prefix) {
@@ -35,6 +37,21 @@ async function signUpUser(email, extra = {}) {
   };
 }
 
+async function signInAdmin() {
+  const response = await http.request('/auth/sign_in', {
+    method: 'POST',
+    json: {
+      email: 'admin@admin.com',
+      password: 'Admin12345',
+    }
+  });
+
+  return {
+    ...response,
+    sessionCookie: extractSessionCookie(response.cookies)
+  };
+}
+
 async function setup() {
   await ensureTestDatabase();
 
@@ -46,6 +63,8 @@ async function setup() {
   http = await createHttpClient(server);
   Transactions = require('../controllers/Transactions');
   TelegramPayments = require('../services/TelegramPayments');
+  CryptoBotPayments = require('../services/CryptoBotPayments');
+  Pricing = require('../services/Pricing');
 }
 
 async function teardown() {
@@ -156,6 +175,88 @@ async function main() {
     assert.equal(recipientHistory.body.some((item) => item.reason === 'transfer' && item.type === 'increase'), true);
   });
 
+  await runTest('withdraw requests support moderation approval and rejection', async () => {
+    const approvingUser = await signUpUser(uniqueEmail('withdraw-approve'));
+    const rejectingUser = await signUpUser(uniqueEmail('withdraw-reject'));
+    const admin = await signInAdmin();
+
+    assert.equal(admin.status, 200);
+    assert.ok(admin.sessionCookie);
+
+    const approveRequest = await http.request('/transactions/withdraw', {
+      method: 'POST',
+      cookie: approvingUser.sessionCookie,
+      json: {
+        value: 40,
+        address: 'UQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJKZ'
+      }
+    });
+
+    assert.equal(approveRequest.status, 200);
+    assert.equal(approveRequest.body.transaction.status, 'pending');
+    assert.equal(approveRequest.body.balance, 60);
+
+    const approveIdentify = await http.request('/auth/identify', {
+      cookie: approvingUser.sessionCookie
+    });
+
+    assert.equal(approveIdentify.status, 200);
+    assert.equal(approveIdentify.body.balance, 60);
+
+    const originalWithdraw = Transactions.withdraw.bind(Transactions);
+    Transactions.withdraw = async (transaction) => {
+      assert.equal(transaction.reason_data.payout_address, 'UQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJKZ');
+    };
+
+    try {
+      const executeResponse = await http.request('/admin/transactions/execute', {
+        method: 'POST',
+        cookie: admin.sessionCookie,
+        json: {
+          id: approveRequest.body.transaction.id
+        }
+      });
+
+      assert.equal(executeResponse.status, 200);
+      assert.equal(executeResponse.body.transaction.status, 'completed');
+    } finally {
+      Transactions.withdraw = originalWithdraw;
+    }
+
+    const rejectRequest = await http.request('/transactions/withdraw', {
+      method: 'POST',
+      cookie: rejectingUser.sessionCookie,
+      json: {
+        value: 25,
+        address: 'UQBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'
+      }
+    });
+
+    assert.equal(rejectRequest.status, 200);
+    assert.equal(rejectRequest.body.balance, 75);
+
+    const rejectResponse = await http.request('/admin/transactions/reject', {
+      method: 'POST',
+      cookie: admin.sessionCookie,
+      json: {
+        id: rejectRequest.body.transaction.id
+      }
+    });
+
+    assert.equal(rejectResponse.status, 200);
+    assert.equal(rejectResponse.body.request.status, 'rejected');
+    assert.equal(rejectResponse.body.refund.reason, 'withdraw_refund');
+    assert.equal(rejectResponse.body.balance, 100);
+
+    const rejectHistory = await http.request('/transactions/history', {
+      cookie: rejectingUser.sessionCookie
+    });
+
+    assert.equal(rejectHistory.status, 200);
+    assert.equal(rejectHistory.body.some((item) => item.reason === 'withdraw' && item.status === 'rejected'), true);
+    assert.equal(rejectHistory.body.some((item) => item.reason === 'withdraw_refund' && item.status === 'completed'), true);
+  });
+
   await runTest('referrals flow returns stats and collects pending rewards', async () => {
     const referrer = await signUpUser(uniqueEmail('referrer'));
     const referral = await signUpUser(uniqueEmail('referral'), {
@@ -202,6 +303,21 @@ async function main() {
     );
 
     const originalCallBotApi = TelegramPayments.callBotApi.bind(TelegramPayments);
+    const originalGetQuote = Pricing.getQuote.bind(Pricing);
+    Pricing.getQuote = async (balanceAmount) => ({
+      balanceAmount: Number(balanceAmount),
+      usdAmount: Number(balanceAmount),
+      updatedAt: new Date().toISOString(),
+      methods: {
+        stars: { amount: Number(balanceAmount), currency: 'XTR' },
+        wallet: { amount: Number(balanceAmount), currency: 'TON' },
+        cryptobot: {
+          TON: { amount: Number(balanceAmount), currency: 'TON' },
+          USDT: { amount: Number(balanceAmount), currency: 'USDT' },
+          TRX: { amount: Number(balanceAmount), currency: 'TRX' },
+        }
+      }
+    });
     TelegramPayments.callBotApi = async (method) => {
       assert.equal(method, 'createInvoiceLink');
       return 'https://t.me/invoice/test-link';
@@ -212,16 +328,108 @@ async function main() {
         method: 'POST',
         cookie: telegramUser.sessionCookie,
         json: {
-          value: 25
+          balanceAmount: 25
         }
       });
 
       assert.equal(response.status, 200);
       assert.equal(response.body.invoiceUrl, 'https://t.me/invoice/test-link');
       assert.equal(response.body.amount, 25);
+      assert.equal(response.body.balanceAmount, 25);
       assert.equal(response.body.currency, 'XTR');
     } finally {
+      Pricing.getQuote = originalGetQuote;
       TelegramPayments.callBotApi = originalCallBotApi;
+    }
+  });
+
+  await runTest('wallet top-up flow supports wallet binding and deposit request creation', async () => {
+    const walletUser = await signUpUser(uniqueEmail('wallet-user'));
+    const originalGetQuote = Pricing.getQuote.bind(Pricing);
+    Pricing.getQuote = async (balanceAmount) => ({
+      balanceAmount: Number(balanceAmount),
+      usdAmount: Number(balanceAmount),
+      updatedAt: new Date().toISOString(),
+      methods: {
+        stars: { amount: Number(balanceAmount), currency: 'XTR' },
+        wallet: { amount: Number(balanceAmount), currency: 'TON' },
+        cryptobot: {
+          TON: { amount: Number(balanceAmount), currency: 'TON' },
+          USDT: { amount: Number(balanceAmount), currency: 'USDT' },
+          TRX: { amount: Number(balanceAmount), currency: 'TRX' },
+        }
+      }
+    });
+
+    try {
+      const connectResponse = await http.request('/transactions/wallet/connect', {
+        method: 'POST',
+        cookie: walletUser.sessionCookie,
+        json: {
+          address: 'UQCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
+          chain: 0,
+          publicKey: 'wallet-public-key',
+          walletStateInit: 'wallet-state-init'
+        }
+      });
+
+      assert.equal(connectResponse.status, 200);
+      assert.equal(connectResponse.body.address, 'UQCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
+
+      const depositRequest = await http.request('/transactions/deposit/wallet', {
+        method: 'POST',
+        cookie: walletUser.sessionCookie,
+        json: {
+          balanceAmount: 15.5
+        }
+      });
+
+      assert.equal(depositRequest.status, 200);
+      assert.equal(depositRequest.body.transaction.reason, 'deposit_wallet');
+      assert.equal(depositRequest.body.transaction.status, 'pending');
+      assert.ok(depositRequest.body.memo.startsWith('topup:'));
+      assert.ok(typeof depositRequest.body.treasuryAddress === 'string');
+    } finally {
+      Pricing.getQuote = originalGetQuote;
+    }
+  });
+
+  await runTest('deposit flow creates a Crypto Bot invoice', async () => {
+    const cryptoUser = await signUpUser(uniqueEmail('crypto-user'));
+
+    const originalCreateDepositInvoice = CryptoBotPayments.createDepositInvoice.bind(CryptoBotPayments);
+    CryptoBotPayments.createDepositInvoice = async (userId, balanceAmount, asset) => {
+      assert.equal(userId, cryptoUser.body.id);
+      assert.equal(balanceAmount, 20);
+      assert.equal(asset, 'TON');
+      return {
+        transaction: {
+          id: 999,
+          reason: 'deposit_cryptobot',
+          status: 'pending'
+        },
+        invoice: {
+          invoice_id: 555,
+          pay_url: 'https://t.me/CryptoBot?start=invoice-test'
+        }
+      };
+    };
+
+    try {
+      const response = await http.request('/transactions/deposit/cryptobot', {
+        method: 'POST',
+        cookie: cryptoUser.sessionCookie,
+        json: {
+          balanceAmount: 20,
+          asset: 'TON'
+        }
+      });
+
+      assert.equal(response.status, 200);
+      assert.equal(response.body.transaction.reason, 'deposit_cryptobot');
+      assert.equal(response.body.invoice.invoice_id, 555);
+    } finally {
+      CryptoBotPayments.createDepositInvoice = originalCreateDepositInvoice;
     }
   });
 
@@ -234,15 +442,8 @@ async function main() {
 
     assert.equal(deniedResponse.status, 403);
 
-    const adminSignIn = await http.request('/auth/sign_in', {
-      method: 'POST',
-      json: {
-        email: 'admin@admin.com',
-        password: 'Admin12345',
-      }
-    });
-
-    const adminCookie = extractSessionCookie(adminSignIn.cookies);
+    const adminSignIn = await signInAdmin();
+    const adminCookie = adminSignIn.sessionCookie;
     assert.equal(adminSignIn.status, 200);
     assert.ok(adminCookie);
 

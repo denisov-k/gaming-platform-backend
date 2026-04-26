@@ -1,7 +1,8 @@
 const Config = require('./services/Config').init();
 const Storage = require('./services/Storage');
-const listenWallet = require('./controllers/Wallet');
 const TelegramPayments = require('./services/TelegramPayments');
+const CryptoBotPayments = require('./services/CryptoBotPayments');
+const startWalletListener = require('./controllers/Wallet');
 const Audit = require("./services/Audit");
 const { createApp } = require('./app');
 const app = createApp();
@@ -24,17 +25,21 @@ async function start() {
     console.log(`HTTP server started on port ${httpPort}`)
   });
 
-  listenWallet().catch((error) => {
-    Audit.log('wallet.listener.crashed', null, { error: error.message || String(error) });
-    console.error(error);
-  });
-  console.log('Transaction processing is activated')
-
   TelegramPayments.pollUpdates().catch((error) => {
     Audit.log('telegram.invoice.listener.crashed', null, { error: error.message || String(error) });
     console.error(error);
   });
   console.log('Telegram invoice processing is activated');
+
+  CryptoBotPayments.pollInvoices().catch((error) => {
+    Audit.log('cryptobot.listener.crashed', null, { error: error.message || String(error) });
+    console.error(error);
+  });
+
+  startWalletListener().catch((error) => {
+    Audit.log('wallet.listener.crashed', null, { error: error.message || String(error) });
+    console.error(error);
+  });
 }
 
 start().catch((error) => {
