@@ -2,8 +2,103 @@ const fs = require('fs');
 const path = require('path');
 
 const ENV_CURRENT = process.env.NODE_ENV || 'development';
-const BASE_PATH = './configs/{env}.json';
 const ENV_PATH = path.resolve(process.cwd(), '.env');
+
+const DEFAULTS_BY_ENV = {
+  development: {
+    storage: {
+      host: '127.0.0.1',
+      port: '5432',
+      db: 'platform',
+      user: '',
+      password: '',
+      autoSync: false,
+      syncForce: false,
+      runMigrations: false,
+      runSeeds: false,
+    },
+    http: {
+      port: 3000,
+      corsOrigins: [
+        'http://localhost:8080',
+        'https://localhost:8080',
+        'http://127.0.0.1:8080',
+        'https://127.0.0.1:8080',
+      ]
+    },
+    api: {
+      secret: ''
+    },
+    telegram: {
+      secret: ''
+    },
+    ton: {
+      mnemonic: ''
+    }
+  },
+  production: {
+    storage: {
+      host: '5.35.125.173',
+      port: '6432',
+      db: 'platform-db',
+      user: '',
+      password: '',
+      autoSync: false,
+      syncForce: false,
+      runMigrations: false,
+      runSeeds: false,
+    },
+    http: {
+      port: 3000,
+      corsOrigins: [
+        'https://x.testtty.ru',
+        'https://testtty.ru',
+        'https://poker.frontend-platform.dev.cookies.games',
+        'https://poker.frontend-platform.stage.cookies.games',
+      ]
+    },
+    api: {
+      secret: ''
+    },
+    telegram: {
+      secret: ''
+    },
+    ton: {
+      mnemonic: ''
+    }
+  },
+  test: {
+    storage: {
+      host: '127.0.0.1',
+      port: '5432',
+      db: 'platform_test',
+      user: 'postgres',
+      password: 'postgres',
+      autoSync: false,
+      syncForce: false,
+      runMigrations: false,
+      runSeeds: false,
+    },
+    http: {
+      port: 0,
+      corsOrigins: [
+        'http://localhost:8080',
+        'https://localhost:8080',
+        'http://127.0.0.1:8080',
+        'https://127.0.0.1:8080',
+      ]
+    },
+    api: {
+      secret: 'test-api-secret'
+    },
+    telegram: {
+      secret: 'test-telegram-secret'
+    },
+    ton: {
+      mnemonic: 'test test test test test test test test test test test test test test test test test test test test test test test test'
+    }
+  }
+};
 
 function loadDotEnv() {
   if (!fs.existsSync(ENV_PATH)) {
@@ -83,8 +178,7 @@ let Index = {
     return this.data;
   },
   _loadEnv(env) {
-    const file = fs.readFileSync(BASE_PATH.replace('{env}', env), 'utf8');
-    const config = JSON.parse(file);
+    const config = DEFAULTS_BY_ENV[env] || DEFAULTS_BY_ENV.development;
 
     return {
       ...config,

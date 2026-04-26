@@ -33,6 +33,8 @@ The default HTTP port is `3000`.
 
 ## Environment
 
+The backend now uses `.env` as the single runtime config source. There is no separate `configs/*.json` layer anymore.
+
 The default `.env.example` values are aligned with `../db/docker-compose.yml`.
 
 Required variables:
@@ -52,6 +54,8 @@ Optional runtime flags:
 - `DB_SYNC_FORCE=true` recreates the schema during sync
 - `DB_RUN_MIGRATIONS=true` applies pending migrations during startup
 - `DB_RUN_SEEDS=true` runs seeders during startup
+
+Built-in defaults still exist in code for `development`, `test`, and `production`, but `.env` is the intended place to override them.
 
 ## Database lifecycle
 
