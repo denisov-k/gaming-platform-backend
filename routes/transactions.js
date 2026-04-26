@@ -1,5 +1,6 @@
 let router = require("express").Router();
 const Transactions = require("../controllers/Transactions");
+const TelegramPayments = require("../services/TelegramPayments");
 const { asyncHandler, validate } = require("../middleware");
 const z = require("../middleware/validate").z;
 
@@ -32,15 +33,23 @@ const transferSchema = z.object({
   query: z.object({}).optional().default({}),
 });
 
+const depositInvoiceSchema = z.object({
+  body: z.object({
+    value: z.coerce.number().int().positive(),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+
 router.post("/connect_wallet", validate(connectWalletSchema), asyncHandler(async (req, res) => {
   const result = await Transactions.connectWallet(req.body.address, req.body.chain,
     req.body.publicKey, req.body.walletStateInit, req.user.id);
   res.status(200).send(result);
 }));
 
-router.post("/deposit", asyncHandler(async (_req, res) => {
-  const result = await Transactions.getWalletForDeposit();
-  res.status(200).send({ wallet: result });
+router.post("/deposit", validate(depositInvoiceSchema), asyncHandler(async (req, res) => {
+  const result = await TelegramPayments.createTopUpInvoice(req.user, req.body.value);
+  res.status(200).send(result);
 }));
 
 router.post("/withdraw", validate(withdrawSchema), asyncHandler(async (req, res) => {

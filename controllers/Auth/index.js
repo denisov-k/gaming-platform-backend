@@ -103,6 +103,7 @@ class AuthController {
       id: user.id,
       email: user.email,
       name: user.name,
+      telegram_id: user.telegram_id,
       balance: user.balance
     });
   }
@@ -137,6 +138,7 @@ class AuthController {
       id: user.id,
       email: user.email,
       name: user.name,
+      telegram_id: user.telegram_id,
       balance: user.balance,
       role: user.role.name
     });
@@ -167,6 +169,7 @@ class AuthController {
       email: session.user.email,
       name: session.user.name,
       photo_url: session.user.photo_url,
+      telegram_id: session.user.telegram_id,
       role: session.user.role.name,
       rakeback: session.user.rakeback,
       agency: session.user.agency,
@@ -210,7 +213,8 @@ class AuthController {
     return res.json({
       id: user.id,
       email: user.email,
-      name: user.name
+      name: user.name,
+      telegram_id: user.telegram_id
     })
   }
 

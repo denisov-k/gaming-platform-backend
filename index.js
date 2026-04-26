@@ -1,6 +1,7 @@
 const Config = require('./services/Config').init();
 const Storage = require('./services/Storage');
 const listenWallet = require('./controllers/Wallet');
+const TelegramPayments = require('./services/TelegramPayments');
 const Audit = require("./services/Audit");
 const { createApp } = require('./app');
 const app = createApp();
@@ -28,6 +29,12 @@ async function start() {
     console.error(error);
   });
   console.log('Transaction processing is activated')
+
+  TelegramPayments.pollUpdates().catch((error) => {
+    Audit.log('telegram.invoice.listener.crashed', null, { error: error.message || String(error) });
+    console.error(error);
+  });
+  console.log('Telegram invoice processing is activated');
 }
 
 start().catch((error) => {

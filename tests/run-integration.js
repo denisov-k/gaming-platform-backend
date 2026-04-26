@@ -10,6 +10,7 @@ let Storage;
 let server;
 let http;
 let Transactions;
+let TelegramPayments;
 const results = [];
 
 function uniqueEmail(prefix) {
@@ -44,6 +45,7 @@ async function setup() {
   server = require('http').createServer(app);
   http = await createHttpClient(server);
   Transactions = require('../controllers/Transactions');
+  TelegramPayments = require('../services/TelegramPayments');
 }
 
 async function teardown() {
@@ -183,6 +185,44 @@ async function main() {
 
     assert.equal(collectResponse.status, 200);
     assert.equal(collectResponse.body.unclaimed_balance, 0);
+  });
+
+  await runTest('deposit flow creates a Telegram invoice for Telegram users', async () => {
+    const telegramUser = await signUpUser(uniqueEmail('telegram-user'));
+
+    await Storage.db.user.update(
+      {
+        telegram_id: 777001
+      },
+      {
+        where: {
+          id: telegramUser.body.id
+        }
+      }
+    );
+
+    const originalCallBotApi = TelegramPayments.callBotApi.bind(TelegramPayments);
+    TelegramPayments.callBotApi = async (method) => {
+      assert.equal(method, 'createInvoiceLink');
+      return 'https://t.me/invoice/test-link';
+    };
+
+    try {
+      const response = await http.request('/transactions/deposit', {
+        method: 'POST',
+        cookie: telegramUser.sessionCookie,
+        json: {
+          value: 25
+        }
+      });
+
+      assert.equal(response.status, 200);
+      assert.equal(response.body.invoiceUrl, 'https://t.me/invoice/test-link');
+      assert.equal(response.body.amount, 25);
+      assert.equal(response.body.currency, 'XTR');
+    } finally {
+      TelegramPayments.callBotApi = originalCallBotApi;
+    }
   });
 
   await runTest('admin routes are protected and available to admin users', async () => {
