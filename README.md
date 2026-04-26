@@ -1,32 +1,67 @@
 # Gaming Platform Backend
 
-## Getting Started
+## Local setup
 
-First, run the development server:
+1. Copy `.env.example` to `.env`.
+2. Start PostgreSQL from the sibling `db` project or point the backend to an existing PostgreSQL instance.
+3. Install dependencies:
+
+```bash
+npm install
+```
+
+4. Apply schema changes:
+
+```bash
+npm run migrate_dev
+npm run sync_dev
+```
+
+5. Seed initial data when the database is empty:
+
+```bash
+npm run seed_dev
+```
+
+6. Start the API:
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The default HTTP port is `3000`.
+
+## Environment
+
+The default `.env.example` values are aligned with `../db/docker-compose.yml`.
+
+Required variables:
+
+- `DB_HOST`
+- `DB_PORT`
+- `DB_NAME`
+- `DB_USER`
+- `DB_PASSWORD`
+- `API_SECRET`
+- `TELEGRAM_BOT_TOKEN`
+- `TON_MNEMONIC`
+
+Optional runtime flags:
+
+- `DB_AUTO_SYNC=true` enables Sequelize sync during startup
+- `DB_SYNC_FORCE=true` recreates the schema during sync
+- `DB_RUN_MIGRATIONS=true` applies pending migrations during startup
+- `DB_RUN_SEEDS=true` runs seeders during startup
 
 ## Database lifecycle
 
-The backend no longer mutates the database schema automatically on startup by default.
+The backend does not mutate the schema automatically on startup unless one of the explicit runtime flags is enabled.
 
-- `npm run migrate_dev` applies pending schema migrations for the development environment.
-- `npm run sync_dev` creates or updates tables for the development environment.
-- `npm run migrate_money_dev` converts existing money-related columns from float/integer storage to decimal storage without resetting the database.
-- `npm run seed_dev` inserts initial roles, tasks, users and game links if the database is empty.
-- `npm run reset_dev` force-recreates the schema and then seeds it.
-
-Runtime startup now only authenticates to PostgreSQL unless `DB_AUTO_SYNC=true` or `DB_RUN_MIGRATIONS=true` is set explicitly.
+- `npm run migrate_dev` applies pending schema migrations.
+- `npm run sync_dev` creates or updates tables.
+- `npm run migrate_money_dev` runs the legacy money-column migration entrypoint through the shared migration flow.
+- `npm run seed_dev` inserts initial roles, tasks, users and game links when the database is empty.
+- `npm run reset_dev` recreates the schema and then seeds it.
 
 Recommended order for an existing development database:
 
@@ -34,6 +69,23 @@ Recommended order for an existing development database:
 npm run migrate_dev
 npm run sync_dev
 ```
+
+Recommended order for a brand new local database:
+
+```bash
+npm run migrate_dev
+npm run sync_dev
+npm run seed_dev
+```
+
+## Health checks
+
+Use these endpoints after startup or deployment:
+
+- `GET /health/live`
+- `GET /health/ready`
+
+`/health/ready` verifies the PostgreSQL connection and is the best quick smoke check after a rollout.
 
 ## Tests
 
@@ -43,5 +95,20 @@ Integration tests run against a dedicated PostgreSQL database and refuse to rese
 npm test
 ```
 
-By default the script uses `DB_NAME=platform_test`. If your local credentials differ from `.env`, override `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` before running the suite.
+By default the suite uses `DB_NAME=platform_test`. Override `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` if your local test database differs.
+
+## Deployment notes
+
+Suggested production rollout order:
+
+1. Provision or update environment variables.
+2. Run `npm ci`.
+3. Run `npm run migrate_prod`.
+4. Run `npm run sync_prod` only if the release explicitly requires sync-managed tables.
+5. Start the service with `npm start`.
+6. Verify `GET /health/ready`.
+
+Rollback note:
+
+- If the application rollout fails after migrations were applied, investigate the migration set before redeploying an older backend build. The app is now migration-aware, so code rollback and schema rollback should be treated as separate operations.
 
