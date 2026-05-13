@@ -54,8 +54,15 @@ Optional runtime flags:
 - `DB_SYNC_FORCE=true` recreates the schema during sync
 - `DB_RUN_MIGRATIONS=true` applies pending migrations during startup
 - `DB_RUN_SEEDS=true` runs seeders during startup
+- `SESSION_COOKIE_SECURE=true` forces secure cookies behind HTTPS-only deployments
+- `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` seed a password-based admin account during bootstrap
 
 Built-in defaults still exist in code for `development`, `test`, and `production`, but `.env` is the intended place to override them.
+
+Admin seed note:
+
+- In `test`, the default seeded admin credentials remain `admin@admin.com` / `Admin12345`.
+- In other environments, an admin user is only seeded when `SEED_ADMIN_PASSWORD` is explicitly provided.
 
 ## Database lifecycle
 

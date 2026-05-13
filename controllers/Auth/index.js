@@ -16,6 +16,7 @@ const { validate } = require('@tma.js/init-data-node');
 const { z } = require('zod');
 const Audit = require('../../services/Audit');
 const AppError = require('../../services/HttpError');
+const { isSecureCookiesEnabled, buildSessionCookieOptions, buildSessionCookieClearOptions } = require('../../services/auth-cookies');
 
 const signUpSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -33,10 +34,6 @@ const signUpSchema = z.object({
 const signInSchema = z.object({
   email: z.string().email('Invalid email address'),
   password: z.string().min(1, 'Password is required')
-})
-
-const passwordResetSchema = z.object({
-  email: z.string().email('Invalid email address'),
 })
 
 class AuthController {
@@ -121,14 +118,13 @@ class AuthController {
     }
 
     if (!user.password_hash) {
-      const salt = await bcrypt.genSalt(10);
-      user.password_hash = await bcrypt.hash(password, salt);
-      await user.save();
-    } else {
-      const isValid = await bcrypt.compare(password, user.password_hash);
-      if (!isValid) {
-        throw AppError.unauthorized('Invalid credentials');
-      }
+      Audit.log('auth.password_missing', req, { authenticatedUserId: user.id });
+      throw AppError.unauthorized('Password sign-in is not available for this account');
+    }
+
+    const isValid = await bcrypt.compare(password, user.password_hash);
+    if (!isValid) {
+      throw AppError.unauthorized('Invalid credentials');
     }
 
     await createSessionAndSetCookie(req, res, user);
@@ -229,18 +225,13 @@ class AuthController {
         }
       );
 
-      res.clearCookie('session');
+      res.clearCookie('session', buildSessionCookieClearOptions(isSecureCookiesEnabled(req)));
     }
 
     Audit.log('auth.sign_out.success', req);
     return res.json({ message: 'Signed out successfully' });
   }
 
-  async reset(req, res) {
-    return res.status(501).json({
-      error: 'Password reset is not available yet'
-    });
-  }
 }
 
 async function createUser(data) {
@@ -280,10 +271,10 @@ async function getReferrerLinkById(id) {
 }
 
 async function createSessionAndSetCookie(req, res, user) {
-  // Create session
   const token = randomBytes(32).toString('hex')
   const expiresAt = new Date()
-  expiresAt.setDate(expiresAt.getDate() + 7) // 7 days from now
+  expiresAt.setDate(expiresAt.getDate() + 7)
+  const secureCookies = isSecureCookiesEnabled(req);
 
   await Session.create({
     token,
@@ -291,13 +282,7 @@ async function createSessionAndSetCookie(req, res, user) {
     expires_at: expiresAt
   })
 
-  // Set cookie
-  return res.cookie('session', token, {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'None',
-    expires: expiresAt
-  })
+  return res.cookie('session', token, buildSessionCookieOptions(expiresAt, secureCookies))
 }
 
 let Auth = new AuthController();
@@ -305,6 +290,5 @@ let Auth = new AuthController();
 module.exports = Auth;
 module.exports.schemas = {
   signUpSchema,
-  signInSchema,
-  passwordResetSchema
+  signInSchema
 };

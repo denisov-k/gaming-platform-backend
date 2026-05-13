@@ -1,3 +1,5 @@
+const bcrypt = require('bcryptjs');
+
 async function initial(options = {}) {
   const devMode = process.env.NODE_ENV === 'development';
   const force = Boolean(options.force);
@@ -58,11 +60,7 @@ async function initial(options = {}) {
     type: 'youtube'
   });
 
-  await User.create({
-    name: "admin",
-    email: "admin@admin.com",
-    role_id: 3
-  });
+  await seedAdminUser(User);
 
 
   await Game.create({
@@ -106,3 +104,22 @@ async function initial(options = {}) {
 }
 
 module.exports = initial;
+
+async function seedAdminUser(User) {
+  const env = process.env.NODE_ENV || 'development';
+  const email = process.env.SEED_ADMIN_EMAIL || 'admin@admin.com';
+  const password = process.env.SEED_ADMIN_PASSWORD || (env === 'test' ? 'Admin12345' : null);
+
+  if (!password) {
+    return;
+  }
+
+  const passwordHash = await bcrypt.hash(password, 10);
+
+  await User.create({
+    name: "admin",
+    email,
+    password_hash: passwordHash,
+    role_id: 3
+  });
+}

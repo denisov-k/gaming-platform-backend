@@ -9,6 +9,7 @@ module.exports = (sequelize, Sequelize) => {
     email: {
       type: Sequelize.STRING,
       allowNull: true,
+      unique: true,
       validate: {
         isEmail: true
       }
@@ -23,7 +24,8 @@ module.exports = (sequelize, Sequelize) => {
     },
     telegram_id: {
       type: Sequelize.BIGINT,
-      allowNull: true
+      allowNull: true,
+      unique: true
     },
     referrer_id: {
       type: Sequelize.INTEGER,

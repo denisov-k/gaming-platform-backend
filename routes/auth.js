@@ -24,12 +24,6 @@ const telegramSchema = z.object({
   query: z.object({}).optional().default({}),
 });
 
-const resetSchema = z.object({
-  body: Auth.schemas.passwordResetSchema,
-  params: z.object({}).optional().default({}),
-  query: z.object({}).optional().default({}),
-});
-
 router.post("/sign_up", validate(signUpSchema), asyncHandler(async (req, res) => {
   await Auth.signUp(req, res);
 }));
@@ -40,10 +34,6 @@ router.post("/sign_in", validate(signInSchema), asyncHandler(async (req, res) =>
 
 router.post("/telegram", validate(telegramSchema), asyncHandler(async (req, res) => {
   await Auth.telegram(req, res);
-}));
-
-router.post("/reset", validate(resetSchema), asyncHandler(async (req, res) => {
-  await Auth.reset(req, res);
 }));
 
 /*

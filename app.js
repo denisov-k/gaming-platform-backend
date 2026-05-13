@@ -7,12 +7,34 @@ const Config = require('./services/Config').data;
 const { requireAuth, requireAdmin, errorHandler } = require("./middleware");
 const Audit = require("./services/Audit");
 
+function isOriginAllowed(origin, allowedOrigins) {
+  if (!origin || allowedOrigins.length === 0) {
+    return true;
+  }
+
+  return allowedOrigins.some((allowedOrigin) => {
+    if (allowedOrigin === origin) {
+      return true;
+    }
+
+    if (!allowedOrigin.includes('*')) {
+      return false;
+    }
+
+    const wildcardPattern = allowedOrigin
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*');
+
+    return new RegExp(`^${wildcardPattern}$`).test(origin);
+  });
+}
+
 function createApp() {
   const app = express();
   const allowedOrigins = Config['http']['corsOrigins'] || [];
   const corsConfig = {
     origin(origin, callback) {
-      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      if (isOriginAllowed(origin, allowedOrigins)) {
         callback(null, true);
         return;
       }

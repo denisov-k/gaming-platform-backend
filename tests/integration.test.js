@@ -98,6 +98,36 @@ test('auth flow supports sign up, identify, sign out and sign in', async () => {
   assert.equal(signInResponse.body.email, email);
 });
 
+test('local auth cookies stay compatible with non-HTTPS development', async () => {
+  const signUpResponse = await signUpUser(uniqueEmail('cookie-user'));
+  const sessionCookieHeader = signUpResponse.cookies.find((cookie) => cookie.startsWith('session='));
+
+  assert.ok(sessionCookieHeader);
+  assert.equal(sessionCookieHeader.includes('Secure'), false);
+  assert.equal(sessionCookieHeader.includes('SameSite=Lax'), true);
+});
+
+test('localhost https frontend origin receives a cross-site compatible auth cookie', async () => {
+  const response = await http.request('/auth/sign_up', {
+    method: 'POST',
+    headers: {
+      origin: 'https://localhost:8080',
+    },
+    json: {
+      email: uniqueEmail('https-local-user'),
+      password: 'Password123',
+      name: 'Https Local User',
+    }
+  });
+
+  const sessionCookieHeader = response.cookies.find((cookie) => cookie.startsWith('session='));
+
+  assert.equal(response.status, 200);
+  assert.ok(sessionCookieHeader);
+  assert.equal(sessionCookieHeader.includes('Secure'), true);
+  assert.equal(sessionCookieHeader.includes('SameSite=None'), true);
+});
+
 test('transactions flow supports transfer and history', async () => {
   const sender = await signUpUser(uniqueEmail('sender'));
   const recipient = await signUpUser(uniqueEmail('recipient'));
@@ -188,6 +218,19 @@ test('admin routes are protected and available to admin users', async () => {
   assert.ok(Array.isArray(historyResponse.body));
 });
 
+test('seeded admin account cannot be claimed with a new password', async () => {
+  const response = await http.request('/auth/sign_in', {
+    method: 'POST',
+    json: {
+      email: 'admin@admin.com',
+      password: 'NotTheSeededPassword123',
+    }
+  });
+
+  assert.equal(response.status, 401);
+  assert.equal(response.body.error, 'Invalid credentials');
+});
+
 test('health endpoints report liveness and readiness', async () => {
   const liveResponse = await http.request('/health/live');
   const readyResponse = await http.request('/health/ready');
@@ -197,4 +240,32 @@ test('health endpoints report liveness and readiness', async () => {
   assert.equal(liveResponse.body.status, 'ok');
   assert.equal(readyResponse.body.status, 'ready');
   assert.equal(readyResponse.body.database, 'ok');
+});
+
+test('cors preflight allows configured wildcard tunnel origins', async () => {
+  const previousOrigins = process.env.CORS_ALLOWED_ORIGINS;
+  process.env.CORS_ALLOWED_ORIGINS = 'https://*.ngrok-free.dev';
+  Config.init();
+
+  const app = require('../app').createApp();
+  const corsServer = require('http').createServer(app);
+  const corsHttp = await require('./helpers/http').createHttpClient(corsServer);
+
+  try {
+    const response = await corsHttp.request('/auth/identify', {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://fulgent-serenity-nonegregious.ngrok-free.dev',
+        'access-control-request-method': 'GET',
+      }
+    });
+
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get('access-control-allow-origin'), 'https://fulgent-serenity-nonegregious.ngrok-free.dev');
+    assert.equal(response.headers.get('access-control-allow-credentials'), 'true');
+  } finally {
+    await corsHttp.close();
+    process.env.CORS_ALLOWED_ORIGINS = previousOrigins;
+    Config.init();
+  }
 });

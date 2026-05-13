@@ -3,6 +3,7 @@ const User = Storage.db.user;
 const Session = Storage.db.session;
 const Audit = require("../services/Audit");
 const AppError = require("../services/HttpError");
+const { buildSessionCookieClearOptions, isSecureCookiesEnabled } = require("../services/auth-cookies");
 
 const requireAuth = async (req, res, next) => {
     try {
@@ -20,13 +21,13 @@ const requireAuth = async (req, res, next) => {
 
       if (!session) {
         Audit.log('auth.invalid_session', req);
-        res.clearCookie('session')
+        res.clearCookie('session', buildSessionCookieClearOptions(isSecureCookiesEnabled(req)))
         return next(AppError.unauthorized('Invalid session'));
       }
 
       if (session.expires_at < new Date()) {
         Audit.log('auth.expired_session', req, { sessionId: session.id });
-        res.clearCookie('session')
+        res.clearCookie('session', buildSessionCookieClearOptions(isSecureCookiesEnabled(req)))
         return next(AppError.unauthorized('Session expired'));
       }
 
