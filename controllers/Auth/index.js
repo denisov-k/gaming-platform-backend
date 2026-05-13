@@ -141,13 +141,9 @@ class AuthController {
   }
 
   async identify(req, res) {
-    const session = await Session.findOne({
-      where: { token: req.session.token },
-      include: { model: User, include: Role }
-    });
+    const session = await getActiveSession(req, res);
 
-    if (!session || session.expires_at < new Date()) {
-      res.clearCookie('session');
+    if (!session) {
       return res.json(null);
     }
 
@@ -172,6 +168,19 @@ class AuthController {
       balance: session.user.balance || 0,
       unclaimed_balance: session.user.unclaimed_balance || 0,
       wallet
+    });
+  }
+
+  async balance(req, res) {
+    const session = await getActiveSession(req, res);
+
+    if (!session) {
+      return res.json(null);
+    }
+
+    return res.json({
+      balance: session.user.balance || 0,
+      unclaimed_balance: session.user.unclaimed_balance || 0,
     });
   }
 
@@ -244,6 +253,20 @@ async function createUser(data) {
       id: user.id
     }
   });
+}
+
+async function getActiveSession(req, res) {
+  const session = await Session.findOne({
+    where: { token: req.session.token },
+    include: { model: User, include: Role }
+  });
+
+  if (!session || session.expires_at < new Date()) {
+    res.clearCookie('session', buildSessionCookieClearOptions(isSecureCookiesEnabled(req)));
+    return null;
+  }
+
+  return session;
 }
 
 async function getReferrerById(id = 1) {

@@ -48,6 +48,10 @@ router.get("/identify", asyncHandler(async (req, res) => {
   await Auth.identify(req, res);
 }));
 
+router.get("/balance", asyncHandler(async (req, res) => {
+  await Auth.balance(req, res);
+}));
+
 router.post("/sign_out", asyncHandler(async (req, res) => {
   await Auth.signOut(req, res);
 }));
