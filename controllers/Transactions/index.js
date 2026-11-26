@@ -1,5 +1,7 @@
 const {Op, Sequelize} = require("sequelize");
 const Config = require('../../services/Config').data['ton'];
+const DepositsConfig = require('../../services/Config').data['deposits'];
+const WithdrawalsConfig = require('../../services/Config').data['withdrawals'];
 const Storage = require("../../services/Storage");
 const Transaction = Storage.db.transaction;
 const User = Storage.db.user;
@@ -8,6 +10,7 @@ const sequelize = Storage.db.sequelize;
 const AppError = require("../../services/HttpError");
 const Money = require("../../services/Money");
 const Pricing = require("../../services/Pricing");
+const Audit = require("../../services/Audit");
 
 const { mnemonicToWalletKey } = require("@ton/crypto");
 const { getHttpEndpoint } = require("@orbs-network/ton-access");
@@ -21,6 +24,35 @@ const CRYPTOBOT_DEPOSIT_REASON = 'deposit_cryptobot';
 const WITHDRAW_STATUS_PENDING = 'pending';
 const WITHDRAW_STATUS_COMPLETED = 'completed';
 const WITHDRAW_STATUS_REJECTED = 'rejected';
+// The payout is being sent, or was sent and its outcome is not recorded yet.
+// Such a request is never sent again automatically: an admin resolves it.
+const WITHDRAW_STATUS_PROCESSING = 'processing';
+// How long to wait for the TON wallet to confirm a payout it has broadcast.
+const TON_CONFIRM_TIMEOUT_MS = 90_000;
+const DEPOSIT_STATUS_EXPIRED = 'expired';
+const WITHDRAW_METHOD_TON = 'ton';
+const WITHDRAW_METHOD_CRYPTOBOT = 'cryptobot';
+const WITHDRAW_METHOD_GIFT = 'gift';
+const WITHDRAW_METHODS = [WITHDRAW_METHOD_TON, WITHDRAW_METHOD_CRYPTOBOT, WITHDRAW_METHOD_GIFT];
+const PENDING_DEPOSIT_REASONS = [WALLET_DEPOSIT_REASON, CRYPTOBOT_DEPOSIT_REASON];
+// Rewards that sit in users.unclaimed_balance until the user collects them.
+const UNCLAIMED_REASONS = ['rakeback', 'agency'];
+// A bet in a game, and a deposit by gift (see applyWager).
+const BET_REASON = 'purchase';
+const GIFT_DEPOSIT_REASON = 'deposit_gift';
+
+function GiftMarketConfig() {
+  return require('../../services/Config').data.giftMarket;
+}
+
+// Loaded on first use: GiftStock depends on services that depend on this file.
+function GiftStock() {
+  return require('../../services/GiftStock');
+}
+
+function GiftMarket() {
+  return require('../../services/GiftMarket');
+}
 
 class TransactionsController {
 
@@ -42,57 +74,290 @@ class TransactionsController {
     }
 
     if (transaction.reason === WITHDRAW_REASON) {
-      return sequelize.transaction(async (dbTransaction) => {
-        const lockedTransaction = await Transaction.findOne({
-          where: {
-            id: transactionId
-          },
-          transaction: dbTransaction,
-          lock: dbTransaction.LOCK.UPDATE
-        });
+      return this.approveWithdraw(transactionId, moderatorId);
+    }
 
-        if (!lockedTransaction) {
-          throw AppError.notFound('Transaction not found');
-        }
+    return sequelize.transaction(async (dbTransaction) => {
+      const lockedTransaction = await this.lockTransactionWithUser(transactionId, dbTransaction);
 
-        const withdrawStatus = getWithdrawStatus(lockedTransaction);
+      if (lockedTransaction.executed_at) {
+        throw AppError.conflict('Transaction has already been executed');
+      }
 
-        if (withdrawStatus === WITHDRAW_STATUS_REJECTED) {
-          throw AppError.conflict('Withdraw request has already been rejected');
-        }
-
-        if (withdrawStatus === WITHDRAW_STATUS_COMPLETED) {
-          throw AppError.conflict('Withdraw request has already been completed');
-        }
-
-        await this.withdraw(lockedTransaction);
-
-        lockedTransaction.reason_data = {
-          ...lockedTransaction.reason_data,
+      const reasonDataPatch = PENDING_DEPOSIT_REASONS.includes(lockedTransaction.reason)
+        ? {
           status: WITHDRAW_STATUS_COMPLETED,
           approved_at: new Date().toISOString(),
           approved_by: moderatorId,
+        }
+        : null;
+
+      return this.executeLedgerEntry(lockedTransaction, dbTransaction, reasonDataPatch);
+    });
+  }
+
+  // Approving a withdrawal sends real money, so it goes in three steps, each
+  // committed on its own:
+  //   1. the request is marked "processing" - a second approval is refused
+  //      from this moment;
+  //   2. the payout is sent (outside any database transaction);
+  //   3. the request is marked completed.
+  // If step 2 fails before anything could have left, the request returns to
+  // "pending" and can be approved again. If it may have left (a timeout, a
+  // lost connection once the transfer was handed over), or step 3 fails, it
+  // stays "processing" until an admin resolves it.
+  async approveWithdraw(transactionId, moderatorId = null) {
+    const claimed = await sequelize.transaction(async (dbTransaction) => {
+      const request = await this.lockWithdrawRequest(transactionId, dbTransaction);
+      const status = getWithdrawStatus(request);
+
+      if (status === WITHDRAW_STATUS_REJECTED) {
+        throw AppError.conflict('Withdraw request has already been rejected');
+      }
+
+      if (status === WITHDRAW_STATUS_COMPLETED) {
+        throw AppError.conflict('Withdraw request has already been completed');
+      }
+
+      if (status === WITHDRAW_STATUS_PROCESSING) {
+        throw AppError.conflict(
+          'The payout is being sent or its outcome is unknown. Check it and resolve the request.',
+          [{ path: 'code', message: 'payout_processing' }]
+        );
+      }
+
+      request.reason_data = {
+        ...request.reason_data,
+        status: WITHDRAW_STATUS_PROCESSING,
+        payout_started_at: new Date().toISOString(),
+        payout_attempts: Number(request.reason_data?.payout_attempts || 0) + 1,
+        payout_error: null,
+        payout_uncertain: false,
+        approved_by: moderatorId,
+      };
+      request.changed('reason_data', true);
+      await request.save({ transaction: dbTransaction });
+
+      return request;
+    });
+
+    let payoutData;
+
+    try {
+      payoutData = await this.sendWithdrawPayout(claimed);
+    } catch (error) {
+      const message = error.message || String(error);
+
+      if (error.payoutMayHaveBeenSent) {
+        Audit.log('withdraw.payout.uncertain', null, { transactionId, moderatorId, error: message });
+        await this.patchProcessingWithdraw(transactionId, { payout_error: message, payout_uncertain: true });
+
+        throw AppError.conflict(
+          'The payout may have been sent. Check it and resolve the request; it will not be sent again automatically.',
+          [{ path: 'code', message: 'payout_uncertain' }]
+        );
+      }
+
+      // Nothing left: the request can be approved again or rejected.
+      await this.patchProcessingWithdraw(transactionId, {
+        status: WITHDRAW_STATUS_PENDING,
+        payout_error: message,
+      });
+
+      throw error;
+    }
+
+    try {
+      return await sequelize.transaction(async (dbTransaction) => {
+        const request = await this.lockWithdrawRequest(transactionId, dbTransaction);
+
+        request.reason_data = {
+          ...request.reason_data,
+          status: WITHDRAW_STATUS_COMPLETED,
+          approved_at: new Date().toISOString(),
+          approved_by: moderatorId,
+          payout_error: null,
+          payout_uncertain: false,
+          ...payoutData,
         };
+        request.changed('reason_data', true);
+        await request.save({ transaction: dbTransaction });
 
-        await lockedTransaction.save({ transaction: dbTransaction });
-
-        const balanceState = await this.updateUserBalance(lockedTransaction.user_id, dbTransaction);
+        const balanceState = await this.getBalanceState(request.user_id, dbTransaction);
 
         return {
-          transaction: serializeTransaction(lockedTransaction),
+          transaction: serializeTransaction(request),
           ...balanceState
         };
       });
+    } catch (error) {
+      // The money has left; the request stays "processing" so that it can
+      // only be marked as sent, never sent again.
+      Audit.log('withdraw.payout.status_write_failed', null, {
+        transactionId,
+        moderatorId,
+        payout: payoutData,
+        error: error.message || String(error),
+      });
+
+      throw AppError.conflict(
+        'The payout was sent, but the request could not be updated. Resolve it as sent.',
+        [{ path: 'code', message: 'payout_sent_unrecorded' }]
+      );
+    }
+  }
+
+  async lockWithdrawRequest(transactionId, dbTransaction) {
+    const request = await Transaction.findOne({
+      where: {
+        id: transactionId
+      },
+      transaction: dbTransaction,
+      lock: dbTransaction.LOCK.UPDATE
+    });
+
+    if (!request) {
+      throw AppError.notFound('Transaction not found');
     }
 
-    if (transaction.executed_at) {
-      throw AppError.conflict('Transaction has already been executed');
+    if (request.reason !== WITHDRAW_REASON) {
+      throw AppError.conflict('Not a withdraw request');
     }
 
-    transaction.executed_at = new Date();
-    await transaction.save();
+    return request;
+  }
 
-    return this.updateUserBalance(transaction.user_id);
+  // Updates a request that is still "processing". A failed write leaves it
+  // "processing", which is the safe side.
+  async patchProcessingWithdraw(transactionId, patch) {
+    try {
+      await sequelize.transaction(async (dbTransaction) => {
+        const request = await this.lockWithdrawRequest(transactionId, dbTransaction);
+
+        if (getWithdrawStatus(request) !== WITHDRAW_STATUS_PROCESSING) {
+          return;
+        }
+
+        request.reason_data = { ...request.reason_data, ...patch };
+        request.changed('reason_data', true);
+        await request.save({ transaction: dbTransaction });
+      });
+    } catch (error) {
+      Audit.log('withdraw.payout.patch_failed', null, {
+        transactionId,
+        patch,
+        error: error.message || String(error),
+      });
+    }
+  }
+
+  // What is known about a payout. TON payouts carry the request number in
+  // their comment and are looked up on chain; for the other methods `found`
+  // is null and the admin checks by hand (the Crypto Bot app, the gift in
+  // the player's profile).
+  async checkWithdrawPayout(id) {
+    const request = await this.findWithdrawRequest(id);
+    const method = request.reason_data?.method || WITHDRAW_METHOD_TON;
+    const result = {
+      id: request.id,
+      status: getWithdrawStatus(request),
+      method,
+      payout_error: request.reason_data?.payout_error || null,
+      payout_uncertain: Boolean(request.reason_data?.payout_uncertain),
+      found: null,
+      payout: null,
+    };
+
+    if (method === WITHDRAW_METHOD_TON) {
+      const payout = await this.findTonPayout(request.id);
+      result.found = Boolean(payout);
+      result.payout = payout;
+    }
+
+    return result;
+  }
+
+  async findWithdrawRequest(id) {
+    const transactionId = Number(id);
+    const request = Number.isInteger(transactionId) && transactionId > 0
+      ? await Transaction.findOne({ where: { id: transactionId } })
+      : null;
+
+    if (!request || request.reason !== WITHDRAW_REASON) {
+      throw AppError.notFound('Withdraw request not found');
+    }
+
+    return request;
+  }
+
+  async findTonPayout(transactionId) {
+    const treasuryAddress = await this.getTreasuryAddress();
+
+    try {
+      return await require('../Wallet').findOutgoingByComment(treasuryAddress, buildTonPayoutComment(transactionId));
+    } catch (error) {
+      throw AppError.serviceUnavailable(`The TON payout cannot be checked right now: ${error.message || error}`);
+    }
+  }
+
+  // For a "processing" request. outcome 'sent': the payout reached the
+  // player, record it as completed. 'not_sent': nothing left, the request
+  // returns to "pending" (then approve or reject it as usual). A TON payout
+  // found on chain cannot be marked 'not_sent'.
+  async resolveWithdraw(id, outcome, moderatorId = null) {
+    if (!['sent', 'not_sent'].includes(outcome)) {
+      throw AppError.badRequest('Outcome must be "sent" or "not_sent"');
+    }
+
+    const request = await this.findWithdrawRequest(id);
+    const method = request.reason_data?.method || WITHDRAW_METHOD_TON;
+
+    if (getWithdrawStatus(request) !== WITHDRAW_STATUS_PROCESSING) {
+      throw AppError.conflict('Only a request with an unknown payout outcome can be resolved');
+    }
+
+    let tonPayout = null;
+
+    if (method === WITHDRAW_METHOD_TON) {
+      tonPayout = await this.findTonPayout(request.id);
+
+      if (outcome === 'not_sent' && tonPayout) {
+        throw AppError.conflict(
+          'This payout is on chain: it was sent.',
+          [{ path: 'code', message: 'payout_found' }]
+        );
+      }
+    }
+
+    return sequelize.transaction(async (dbTransaction) => {
+      const locked = await this.lockWithdrawRequest(request.id, dbTransaction);
+
+      if (getWithdrawStatus(locked) !== WITHDRAW_STATUS_PROCESSING) {
+        throw AppError.conflict('Only a request with an unknown payout outcome can be resolved');
+      }
+
+      const now = new Date().toISOString();
+      locked.reason_data = {
+        ...locked.reason_data,
+        ...(outcome === 'sent'
+          ? {
+            status: WITHDRAW_STATUS_COMPLETED,
+            approved_at: locked.reason_data?.approved_at || now,
+            ...(tonPayout ? { payout_tx_hash: tonPayout.hash } : {}),
+          }
+          : { status: WITHDRAW_STATUS_PENDING }),
+        payout_uncertain: false,
+        resolved_outcome: outcome,
+        resolved_at: now,
+        resolved_by: moderatorId,
+      };
+      locked.changed('reason_data', true);
+      await locked.save({ transaction: dbTransaction });
+
+      Audit.log('withdraw.payout.resolved', null, { transactionId: locked.id, moderatorId, outcome });
+
+      return { transaction: serializeTransaction(locked) };
+    });
   }
 
   async reject(id, moderatorId = null) {
@@ -103,17 +368,7 @@ class TransactionsController {
     }
 
     return sequelize.transaction(async (dbTransaction) => {
-      const transaction = await Transaction.findOne({
-        where: {
-          id: transactionId
-        },
-        transaction: dbTransaction,
-        lock: dbTransaction.LOCK.UPDATE
-      });
-
-      if (!transaction) {
-        throw AppError.notFound('Transaction not found');
-      }
+      const transaction = await this.lockTransactionWithUser(transactionId, dbTransaction);
 
       if (transaction.reason !== WITHDRAW_REASON) {
         throw AppError.conflict('Only withdraw requests can be rejected');
@@ -127,6 +382,14 @@ class TransactionsController {
 
       if (withdrawStatus === WITHDRAW_STATUS_COMPLETED) {
         throw AppError.conflict('Withdraw request has already been completed');
+      }
+
+      // A refund on top of a payout that may have left would pay twice.
+      if (withdrawStatus === WITHDRAW_STATUS_PROCESSING) {
+        throw AppError.conflict(
+          'The payout is being sent or its outcome is unknown. Resolve it before rejecting.',
+          [{ path: 'code', message: 'payout_processing' }]
+        );
       }
 
       transaction.reason_data = {
@@ -153,6 +416,11 @@ class TransactionsController {
         dbTransaction
       );
 
+      if (transaction.reason_data?.gift_source === 'stock' && transaction.reason_data?.stock_gift_id) {
+        // The reserved collectible goes back on offer.
+        await GiftStock().release(transaction.reason_data.stock_gift_id, dbTransaction);
+      }
+
       return {
         request: serializeTransaction(transaction),
         refund: serializeTransaction(refund.transaction),
@@ -160,6 +428,23 @@ class TransactionsController {
         unclaimed_balance: refund.unclaimed_balance
       };
     });
+  }
+
+  // TON is paid only to the wallet linked to the account (POST
+  // /transactions/wallet/connect, done by the app when a wallet is
+  // connected), never to an address typed into a request.
+  async getLinkedPayoutAddress(userId, requestedAddress) {
+    const wallet = await Wallet.findOne({ where: { user_id: userId } });
+
+    if (!wallet) {
+      throw AppError.conflict('Connect a TON wallet first', [{ path: 'code', message: 'wallet_required' }]);
+    }
+
+    if (requestedAddress && !isSameTonAddress(requestedAddress, wallet.address)) {
+      throw AppError.conflict('TON can only be withdrawn to the connected wallet', [{ path: 'code', message: 'wallet_mismatch' }]);
+    }
+
+    return wallet.address;
   }
 
   async connectWallet(userId, payload) {
@@ -186,6 +471,13 @@ class TransactionsController {
       }
     });
 
+    // One wallet, one account: a wallet already linked elsewhere is refused
+    // (a shared wallet is a sign of several accounts of one person).
+    const takenBy = await Wallet.findOne({ where: { address } });
+    if (takenBy && takenBy.user_id !== userId) {
+      throw AppError.conflict('This wallet is linked to another account', [{ path: 'code', message: 'wallet_taken' }]);
+    }
+
     if (existingWallet) {
       existingWallet.address = address;
       existingWallet.chain = chain;
@@ -205,9 +497,6 @@ class TransactionsController {
   }
 
   async createWalletDepositRequest(userId, balanceAmount) {
-    const quote = await Pricing.getQuote(balanceAmount);
-    const normalizedBalanceAmount = parseAmount(quote.balanceAmount);
-    const walletPaymentAmount = Money.roundAmount(quote.methods.wallet.amount);
     const wallet = await Wallet.findOne({
       where: {
         user_id: userId
@@ -218,8 +507,13 @@ class TransactionsController {
       throw AppError.conflict('Connect a TON wallet before using wallet top-up');
     }
 
+    const quote = await Pricing.getCryptoQuote(balanceAmount);
+    const normalizedBalanceAmount = parseAmount(quote.balanceAmount);
+    const walletPaymentAmount = Money.roundAmount(quote.methods.wallet.amount);
+
     const treasuryAddress = await this.getTreasuryAddress();
     const memo = buildWalletDepositMemo(userId);
+    const expiresAt = buildDepositExpiry(WALLET_DEPOSIT_REASON);
 
     const transaction = await Transaction.create({
       user_id: userId,
@@ -235,6 +529,7 @@ class TransactionsController {
         payment_amount: walletPaymentAmount,
         payment_currency: 'TON',
         requested_at: new Date().toISOString(),
+        expires_at: expiresAt,
       },
       executed_at: null
     });
@@ -246,10 +541,11 @@ class TransactionsController {
       paymentCurrency: 'TON',
       treasuryAddress,
       memo,
+      expiresAt,
     };
   }
 
-  async createCryptoBotDepositRequest(userId, balanceAmount, amount, asset, invoice) {
+  async createCryptoBotDepositRequest(userId, balanceAmount, amount, asset, invoice, expiresAt = null) {
     const normalizedBalanceAmount = parseAmount(balanceAmount);
     const normalizedAsset = String(asset || '').trim().toUpperCase();
     const paymentAmount = Money.roundAmount(amount);
@@ -274,6 +570,7 @@ class TransactionsController {
         mini_app_invoice_url: invoice.mini_app_invoice_url || null,
         web_app_invoice_url: invoice.web_app_invoice_url || null,
         requested_at: new Date().toISOString(),
+        expires_at: expiresAt || buildDepositExpiry(CRYPTOBOT_DEPOSIT_REASON),
       },
       executed_at: null
     });
@@ -289,38 +586,23 @@ class TransactionsController {
 
   async applyPendingDepositById(transactionId, reasonDataPatch = {}) {
     return sequelize.transaction(async (dbTransaction) => {
-      const transaction = await Transaction.findOne({
-        where: {
-          id: transactionId
-        },
-        transaction: dbTransaction,
-        lock: dbTransaction.LOCK.UPDATE
-      });
+      const transaction = await this.lockTransactionWithUser(transactionId, dbTransaction);
 
-      if (!transaction) {
-        throw AppError.notFound('Transaction not found');
-      }
-
-      if (![WALLET_DEPOSIT_REASON, CRYPTOBOT_DEPOSIT_REASON].includes(transaction.reason)) {
+      if (!PENDING_DEPOSIT_REASONS.includes(transaction.reason)) {
         throw AppError.conflict('Transaction is not a pending deposit request');
       }
 
       if (transaction.executed_at) {
         return {
           transaction: serializeTransaction(transaction),
-          ...(await this.updateUserBalance(transaction.user_id, dbTransaction))
+          ...(await this.getBalanceState(transaction.user_id, dbTransaction))
         };
       }
 
-      transaction.executed_at = new Date();
-      transaction.reason_data = {
-        ...transaction.reason_data,
+      const balanceState = await this.executeLedgerEntry(transaction, dbTransaction, {
         ...reasonDataPatch,
         status: WITHDRAW_STATUS_COMPLETED,
-      };
-      await transaction.save({ transaction: dbTransaction });
-
-      const balanceState = await this.updateUserBalance(transaction.user_id, dbTransaction);
+      });
 
       return {
         transaction: serializeTransaction(transaction),
@@ -329,14 +611,84 @@ class TransactionsController {
     });
   }
 
-  async getPendingWalletDepositRequests() {
-    return Transaction.findAll({
-      where: {
-        reason: WALLET_DEPOSIT_REASON,
-        executed_at: {
-          [Op.is]: null
+  // Marks a single unpaid deposit request as expired. Returns false when the
+  // request has already been paid or is not a deposit request.
+  async expirePendingDepositById(transactionId, reasonDataPatch = {}) {
+    return sequelize.transaction(async (dbTransaction) => {
+      const transaction = await Transaction.findOne({
+        where: {
+          id: transactionId
+        },
+        transaction: dbTransaction,
+        lock: dbTransaction.LOCK.UPDATE
+      });
+
+      if (!transaction || transaction.executed_at || !PENDING_DEPOSIT_REASONS.includes(transaction.reason)) {
+        return false;
+      }
+
+      transaction.reason_data = {
+        ...transaction.reason_data,
+        ...reasonDataPatch,
+        status: DEPOSIT_STATUS_EXPIRED,
+        expired_at: new Date().toISOString(),
+      };
+      await transaction.save({ transaction: dbTransaction });
+
+      return true;
+    });
+  }
+
+  // Bulk-expires unpaid deposit requests of one kind created before the cutoff.
+  async expireStalePendingDeposits(reason, createdBefore) {
+    if (!PENDING_DEPOSIT_REASONS.includes(reason)) {
+      throw new Error(`Unsupported deposit reason: ${reason}`);
+    }
+
+    const [, result] = await sequelize.query(
+      `UPDATE "transactions"
+         SET "reason_data" = "reason_data" || CAST(:patch AS jsonb), "updatedAt" = NOW()
+       WHERE "reason" = :reason
+         AND "executed_at" IS NULL
+         AND COALESCE("reason_data"->>'status', 'pending') = 'pending'
+         AND "createdAt" < :createdBefore;`,
+      {
+        replacements: {
+          reason,
+          createdBefore,
+          patch: JSON.stringify({
+            status: DEPOSIT_STATUS_EXPIRED,
+            expired_at: new Date().toISOString(),
+          }),
         }
       }
+    );
+
+    return Number(result?.rowCount || 0);
+  }
+
+  // Looked up by the wallet listener for every incoming payment. Expired
+  // requests are returned too: the listener decides by the payment time.
+  async findWalletDepositByMemo(memo) {
+    return Transaction.findOne({
+      where: {
+        reason: WALLET_DEPOSIT_REASON,
+        [Op.and]: [
+          Sequelize.where(Sequelize.literal(`("reason_data"->>'memo')`), String(memo))
+        ]
+      }
+    });
+  }
+
+  async findTelegramDepositByChargeId(chargeId, t) {
+    return Transaction.findOne({
+      where: {
+        reason: DEPOSIT_REASON,
+        [Op.and]: [
+          Sequelize.where(Sequelize.literal(`("reason_data"->>'telegram_payment_charge_id')`), String(chargeId))
+        ]
+      },
+      transaction: t
     });
   }
 
@@ -346,9 +698,28 @@ class TransactionsController {
         reason: CRYPTOBOT_DEPOSIT_REASON,
         executed_at: {
           [Op.is]: null
-        }
-      }
+        },
+        [Op.and]: [
+          Sequelize.literal(`COALESCE("reason_data"->>'status', 'pending') <> '${DEPOSIT_STATUS_EXPIRED}'`)
+        ]
+      },
+      order: [['id', 'ASC']]
     });
+  }
+
+  getDepositExpiresAt(transaction) {
+    const explicit = Date.parse(transaction.reason_data?.expires_at || '');
+
+    if (Number.isFinite(explicit)) {
+      return explicit;
+    }
+
+    // Requests created before expiry existed: count the TTL from creation.
+    return new Date(transaction.createdAt).getTime() + getDepositTtlMs(transaction.reason);
+  }
+
+  getDepositTtlMs(reason) {
+    return getDepositTtlMs(reason);
   }
 
   async getTreasuryAddress() {
@@ -357,9 +728,65 @@ class TransactionsController {
     return wallet.address.toString();
   }
 
-  async withdrawRequest(userId, value, address) {
-    const normalizedValue = parseAmount(value);
-    const payoutAddress = parsePayoutAddress(address);
+  // request: { method: 'ton' | 'cryptobot' | 'gift', value, address, giftId }
+  async withdrawRequest(userId, request = {}) {
+    const method = request.method || WITHDRAW_METHOD_TON;
+
+    if (!WITHDRAW_METHODS.includes(method)) {
+      throw AppError.badRequest('Withdrawal method is not supported');
+    }
+
+    const reasonData = {
+      method,
+      status: WITHDRAW_STATUS_PENDING,
+      requested_at: new Date().toISOString(),
+    };
+    let normalizedValue;
+    let stockGiftId = null;
+
+    if (method === WITHDRAW_METHOD_TON) {
+      normalizedValue = parseWithdrawAmount(request.value, WithdrawalsConfig.minTon);
+      reasonData.payout_address = await this.getLinkedPayoutAddress(userId, request.address);
+    } else if (method === WITHDRAW_METHOD_CRYPTOBOT) {
+      if (!require('../../services/CryptoBotPayments').isConfigured()) {
+        throw AppError.conflict('Crypto Bot withdrawals are not available');
+      }
+
+      normalizedValue = parseWithdrawAmount(request.value, WithdrawalsConfig.minCryptoBot);
+      reasonData.payout_asset = WithdrawalsConfig.cryptoBotAsset;
+    } else if (GiftMarket().isMarketGiftId(request.giftId)) {
+      // A gift of a collection on Telegram's market: priced now, from the
+      // cheapest listing; delivered on approval from deposits or a purchase.
+      const quote = await GiftMarket().quoteWithdrawal(request.giftId);
+      normalizedValue = parseAmount(quote.price);
+      reasonData.gift_source = 'market';
+      reasonData.market_gift_id = quote.giftId;
+      reasonData.gift_name = quote.model ? `${quote.title} · ${quote.model}` : quote.title;
+      reasonData.market_model = quote.model;
+      reasonData.market_model_document_id = quote.modelDocumentId;
+      reasonData.gift_emoji = '\u{1F381}';
+      reasonData.market_floor_stars = quote.floorStars;
+      reasonData.market_max_stars = quote.maxStars;
+    } else if (GiftStock().isStockGiftId(request.giftId)) {
+      // A collectible from the platform's own stock. Its price and
+      // availability are read under a row lock inside the transaction below.
+      stockGiftId = GiftStock().parseStockGiftId(request.giftId);
+      reasonData.gift_source = 'stock';
+      reasonData.stock_gift_id = stockGiftId;
+    } else {
+      // The price comes from Telegram's gift list, never from the client.
+      const gift = await require('../../services/TelegramPayments').getGiftById(request.giftId);
+
+      if (!gift) {
+        throw AppError.notFound('This gift is no longer available');
+      }
+
+      normalizedValue = parseAmount(gift.price);
+      reasonData.gift_source = 'store';
+      reasonData.gift_id = gift.id;
+      reasonData.gift_emoji = gift.emoji;
+      reasonData.gift_star_count = gift.starCount;
+    }
 
     return sequelize.transaction(async (transaction) => {
       const user = await User.findOne({
@@ -374,22 +801,53 @@ class TransactionsController {
         throw AppError.notFound('User not found');
       }
 
+      if (method !== WITHDRAW_METHOD_TON) {
+        // Both are delivered to the player's Telegram account.
+        if (!user.telegram_id) {
+          throw AppError.conflict('A Telegram account is required for this withdrawal method');
+        }
+
+        reasonData.telegram_user_id = Number(user.telegram_id);
+      }
+
+      let stockGift = null;
+
+      if (stockGiftId !== null) {
+        // Row lock: two players cannot take the same gift.
+        stockGift = await GiftStock().lockAvailable(stockGiftId, transaction);
+        // Manual price, or the market price at the moment of the request.
+        normalizedValue = parseAmount(GiftStock().effectivePrice(stockGift));
+        reasonData.gift_name = stockGift.name;
+        reasonData.gift_price_source = stockGift.price > 0 ? 'manual' : 'market';
+        reasonData.gift_market_price_ton = stockGift.price > 0 ? null : stockGift.market_price_ton;
+        reasonData.owned_gift_id = stockGift.owned_gift_id;
+      }
+
       if (user.balance < normalizedValue) {
         throw AppError.conflict('The balance is insufficient');
+      }
+
+      // What came in as a gift has to be bet before it can leave.
+      const wagerRemaining = Number(user.wager_remaining || 0);
+      if (wagerRemaining > 0 && normalizedValue > user.balance - wagerRemaining) {
+        throw AppError.conflict(
+          `Bet ${wagerRemaining.toFixed(2)} more before withdrawing this amount`,
+          [{ path: 'code', message: 'wager_required' }, { path: 'wager_remaining', message: wagerRemaining.toFixed(2) }]
+        );
       }
 
       const result = await this.decrease(
         user.id,
         normalizedValue,
         WITHDRAW_REASON,
-        {
-          payout_address: payoutAddress,
-          status: WITHDRAW_STATUS_PENDING,
-          requested_at: new Date().toISOString(),
-        },
+        reasonData,
         true,
         transaction
       );
+
+      if (stockGift) {
+        await GiftStock().markReserved(stockGift, result.transaction.id, transaction);
+      }
 
       return {
         ...result,
@@ -398,62 +856,159 @@ class TransactionsController {
     });
   }
 
-  async withdraw(transaction) {
+  // Pays an approved withdrawal by its method and returns the payout details
+  // to store on the request. The request itself is held in balance units; for
+  // crypto the amount is fixed here, at the rate of the moment of approval.
+  async sendWithdrawPayout(transaction) {
+    const method = transaction.reason_data?.method || WITHDRAW_METHOD_TON;
+
+    if (method === WITHDRAW_METHOD_GIFT && transaction.reason_data?.gift_source === 'market') {
+      return GiftMarket().payWithdrawal(transaction);
+    }
+
+    if (method === WITHDRAW_METHOD_GIFT && transaction.reason_data?.gift_source === 'stock') {
+      const stockGiftId = transaction.reason_data?.stock_gift_id;
+      const telegramUserId = transaction.reason_data?.telegram_user_id;
+
+      if (!stockGiftId || !telegramUserId) {
+        throw AppError.badRequest('Withdraw request gift details are missing');
+      }
+
+      const stockGift = await GiftStock().transferReserved(stockGiftId, transaction.id, telegramUserId);
+
+      return {
+        payout_currency: 'GIFT',
+        payout_gift_name: stockGift.name,
+        payout_transfer_star_count: stockGift.transfer_star_count || 0,
+      };
+    }
+
+    if (method === WITHDRAW_METHOD_GIFT) {
+      const giftId = transaction.reason_data?.gift_id;
+      const telegramUserId = transaction.reason_data?.telegram_user_id;
+
+      if (!giftId || !telegramUserId) {
+        throw AppError.badRequest('Withdraw request gift details are missing');
+      }
+
+      await require('../../services/TelegramPayments').sendGift(telegramUserId, giftId);
+
+      return {
+        payout_currency: 'GIFT',
+        payout_gift_id: giftId,
+        payout_star_count: transaction.reason_data?.gift_star_count || null,
+      };
+    }
+
+    if (method === WITHDRAW_METHOD_CRYPTOBOT) {
+      const telegramUserId = transaction.reason_data?.telegram_user_id;
+
+      if (!telegramUserId) {
+        throw AppError.badRequest('Withdraw request Telegram account is missing');
+      }
+
+      const asset = transaction.reason_data?.payout_asset || WithdrawalsConfig.cryptoBotAsset;
+      const payout = await Pricing.getPayoutQuote(transaction.amount, asset);
+      const transfer = await require('../../services/CryptoBotPayments').transferToUser({
+        telegramUserId,
+        asset: payout.currency,
+        amount: payout.amount,
+        spendId: `withdraw-${transaction.id}`,
+      });
+
+      return {
+        ...buildPayoutQuoteData(payout),
+        payout_transfer_id: transfer?.transfer_id || null,
+      };
+    }
+
+    const payout = await Pricing.getPayoutQuote(transaction.amount, 'TON');
+    await this.withdraw(transaction, payout.amount);
+
+    return {
+      ...buildPayoutQuoteData(payout),
+      payout_comment: buildTonPayoutComment(transaction.id),
+    };
+  }
+
+  // What the withdrawal form needs: which methods the user can use, their
+  // minimums, the gift catalogue and a non-binding estimate for `value`.
+  async getWithdrawOptions(userId, value) {
+    const TelegramPayments = require('../../services/TelegramPayments');
+    const CryptoBotPayments = require('../../services/CryptoBotPayments');
+    const user = await User.findOne({
+      where: {
+        id: userId
+      }
+    });
+
+    if (!user) {
+      throw AppError.notFound('User not found');
+    }
+
+    const hasTelegram = Boolean(user.telegram_id);
+    const estimate = await Pricing.getPayoutEstimate(value);
+    let gifts = [];
+    let giftsLoaded = true;
+
+    try {
+      // Collectibles from the platform's stock, then upgradable gifts the bot
+      // can buy from Telegram (when Telegram has any on sale).
+      const stockGifts = await GiftStock().listForPlayers();
+      const storeGifts = await TelegramPayments.getAvailableGifts().catch(() => []);
+      gifts = [...stockGifts, ...storeGifts];
+    } catch (_error) {
+      giftsLoaded = false;
+    }
+
+    // Collections on Telegram's market: a list to pick from; their models
+    // come from GET /transactions/withdraw/market-gifts.
+    const marketCollections = await GiftMarket().collectionsForPlayers().catch(() => []);
+
+    return {
+      hasTelegram,
+      // Still to be bet before the whole balance can be withdrawn.
+      wager_remaining: Number(user.wager_remaining || 0),
+      methods: {
+        ton: {
+          available: true,
+          min: WithdrawalsConfig.minTon,
+          currency: 'TON',
+          estimate: estimate.TON,
+        },
+        cryptobot: {
+          available: hasTelegram && CryptoBotPayments.isConfigured(),
+          configured: CryptoBotPayments.isConfigured(),
+          min: WithdrawalsConfig.minCryptoBot,
+          currency: WithdrawalsConfig.cryptoBotAsset,
+          estimate: estimate[WithdrawalsConfig.cryptoBotAsset] ?? null,
+        },
+        gift: {
+          available: hasTelegram && ((giftsLoaded && gifts.length > 0) || marketCollections.length > 0),
+          configured: giftsLoaded,
+          gifts,
+          market_collections: marketCollections,
+          // Market gifts reach only players who wrote to this account.
+          market_account: await GiftMarket().accountUsername().catch(() => null),
+        },
+      }
+    };
+  }
+
+  // tonAmount is the already converted payout, not the balance amount.
+  async withdraw(transaction, tonAmount) {
     const payoutAddress = transaction.reason_data?.payout_address;
 
     if (!payoutAddress) {
       throw AppError.badRequest('Withdraw request payout address is missing');
     }
 
-    try {
-      await sendTon(payoutAddress, transaction.amount);
-    } catch (err) {
-      console.error(err);
-      throw err;
-    }
-  }
-
-  async transfer(from, to, value) {
-    const normalizedValue = parseAmount(value);
-    const normalizedTarget = Number(to);
-
-    if (!Number.isInteger(normalizedTarget) || normalizedTarget <= 0) {
-      throw AppError.badRequest('The recipient does not exist');
+    if (!Number.isFinite(tonAmount) || tonAmount <= 0) {
+      throw AppError.badRequest('Withdraw payout amount is invalid');
     }
 
-    return sequelize.transaction(async (transaction) => {
-      const userSource = await User.findOne({
-        where: {
-          id: from
-        },
-        transaction,
-        lock: transaction.LOCK.UPDATE
-      });
-
-      if (!userSource) {
-        throw AppError.notFound('User not found');
-      }
-
-      if (userSource.balance < normalizedValue)
-        throw AppError.conflict('User balance is insufficient');
-
-      const userDestination = await User.findOne({
-        where: {
-          id: normalizedTarget
-        },
-        transaction,
-        lock: transaction.LOCK.UPDATE
-      });
-
-      if (!userDestination)
-        throw AppError.notFound('The recipient does not exist');
-
-      if (userDestination.id === userSource.id)
-        throw AppError.conflict('The recipient and the sender are the same');
-
-      await this.decrease(from, normalizedValue, 'transfer', { destination: normalizedTarget }, true, transaction);
-      return this.increase(normalizedTarget, normalizedValue, 'transfer', { source: from }, true, transaction);
-    });
+    // The comment names the request, so the payout can be found on chain.
+    await sendTon(payoutAddress, tonAmount, buildTonPayoutComment(transaction.id));
   }
 
   async getTransactions(userId) {
@@ -466,73 +1021,374 @@ class TransactionsController {
     return transactions.map(serializeTransaction);
   }
 
+  // Withdrawal requests for the moderators' page, newest first, with who
+  // asked. status: 'pending' | 'processing' | 'completed' | 'rejected' | 'all'.
+  async listWithdrawals({ status = 'pending', limit = 100 } = {}) {
+    const where = { reason: WITHDRAW_REASON };
+
+    if (status === WITHDRAW_STATUS_PENDING) {
+      // Requests from before the status field count as pending.
+      where[Op.and] = [Sequelize.literal(`COALESCE("transactions"."reason_data"->>'status', 'pending') = 'pending'`)];
+    } else if (status !== 'all') {
+      where[Op.and] = [Sequelize.where(Sequelize.literal(`"transactions"."reason_data"->>'status'`), status)];
+    }
+
+    const rows = await Transaction.findAll({
+      where,
+      include: [{ model: User, attributes: ['id', 'name', 'email', 'telegram_id', 'balance'] }],
+      order: [['id', status === WITHDRAW_STATUS_PENDING ? 'ASC' : 'DESC']],
+      limit: Math.min(Math.max(Number(limit) || 100, 1), 500),
+    });
+
+    const counts = await Transaction.findAll({
+      attributes: [
+        [Sequelize.literal(`COALESCE("reason_data"->>'status', 'pending')`), 'status'],
+        [Sequelize.fn('COUNT', Sequelize.col('id')), 'count'],
+      ],
+      where: { reason: WITHDRAW_REASON },
+      group: [Sequelize.literal(`COALESCE("reason_data"->>'status', 'pending')`)],
+      raw: true,
+    });
+
+    return {
+      counts: Object.fromEntries(counts.map((row) => [row.status, Number(row.count)])),
+      items: rows.map((row) => {
+        const data = row.reason_data || {};
+
+        return {
+          id: row.id,
+          status: getWithdrawStatus(row),
+          amount: row.amount,
+          created_at: row.createdAt,
+          method: data.method || WITHDRAW_METHOD_TON,
+          payout_address: data.payout_address || null,
+          payout_asset: data.payout_asset || null,
+          gift_name: data.gift_name || null,
+          gift_emoji: data.gift_emoji || null,
+          gift_source: data.gift_source || null,
+          // Market gifts: the cheapest listing at the request, the most the
+          // purchase may cost on approval, and what was delivered.
+          market_floor_stars: data.market_floor_stars ?? null,
+          market_max_stars: data.market_max_stars ?? null,
+          payout_source: data.payout_source || null,
+          payout_gift_name: data.payout_gift_name || null,
+          payout_stars: data.payout_stars ?? null,
+          payout_amount: data.payout_amount ?? null,
+          payout_currency: data.payout_currency || null,
+          payout_error: data.payout_error || null,
+          payout_uncertain: Boolean(data.payout_uncertain),
+          payout_attempts: Number(data.payout_attempts || 0),
+          user: row.user
+            ? {
+              id: row.user.id,
+              name: row.user.name,
+              email: row.user.email,
+              telegram_id: row.user.telegram_id,
+              balance: row.user.balance,
+            }
+            : null,
+        };
+      }),
+    };
+  }
+
   async getAllTransactions() {
     const transactions = await Transaction.findAll();
     return transactions.map(serializeTransaction);
   }
 
   async increase(userId, amount, reason, reasonData, executed, t) {
-    const normalizedAmount = parseAmount(amount);
-
-    const transaction = await Transaction.create({
-      user_id: userId,
-      amount: normalizedAmount,
-      type: 'increase',
-      reason,
-      reason_data: reasonData || {},
-      executed_at: executed ? new Date() : null
-    }, {transaction: t});
-
-    const balanceState = await this.updateUserBalance(userId, t);
-
-    return {
-      transaction,
-      ...balanceState
-    };
+    return this.createLedgerEntry({
+      userId, amount, type: 'increase', reason, reasonData, executed, t
+    });
   }
 
-  async decrease(userId, amount, reason, reasonData, executed, t) {
+  // options.requireFunds makes the debit fail with 409 instead of driving the
+  // balance negative; the check runs under the user row lock.
+  async decrease(userId, amount, reason, reasonData, executed, t, options = {}) {
+    return this.createLedgerEntry({
+      userId, amount, type: 'decrease', reason, reasonData, executed, t,
+      requireFunds: Boolean(options.requireFunds)
+    });
+  }
+
+  // A game server's balance change, applied at most once per reference
+  // ("crash:bet:<play id>"). A repeated call - a retry after a timeout, a
+  // recovery after a restart - changes nothing and reports `replayed`.
+  async applyReferencedEntry({ userId, amount, type, reason, reference, requireFunds = false }) {
+    return sequelize.transaction(async (dbTransaction) => {
+      // Serialises requests with the same reference, so the check below and
+      // the insert cannot interleave (the unique index backs this up).
+      await sequelize.query('SELECT pg_advisory_xact_lock(hashtext(:reference));', {
+        replacements: { reference },
+        transaction: dbTransaction,
+      });
+
+      const existing = await this.findByReference(reference, dbTransaction);
+
+      if (existing) {
+        if (existing.user_id !== userId) {
+          throw AppError.conflict('The reference belongs to another player');
+        }
+
+        return {
+          transaction: existing,
+          replayed: true,
+          ...(await this.getBalanceState(userId, dbTransaction)),
+        };
+      }
+
+      return this.createLedgerEntry({
+        userId,
+        amount,
+        type,
+        reason,
+        reasonData: { reference },
+        executed: true,
+        t: dbTransaction,
+        requireFunds,
+      });
+    });
+  }
+
+  async findByReference(reference, t) {
+    return Transaction.findOne({
+      where: Sequelize.where(Sequelize.literal(`"reason_data"->>'reference'`), String(reference)),
+      transaction: t,
+    });
+  }
+
+  // Every balance change goes through here: the user row is locked first, the
+  // ledger row is written, and the stored balance is moved by the same amount.
+  async createLedgerEntry({ userId, amount, type, reason, reasonData, executed, t, requireFunds = false }) {
     const normalizedAmount = parseAmount(amount);
 
-    const transaction = await Transaction.create({
-      user_id: userId,
-      amount: normalizedAmount,
-      type: 'decrease',
-      reason,
-      reason_data: reasonData || {},
-      executed_at: executed ? new Date() : null
-    }, {transaction: t});
+    return this.inTransaction(t, async (dbTransaction) => {
+      const user = await this.lockUser(userId, dbTransaction);
 
-    const balanceState = await this.updateUserBalance(userId, t);
+      if (requireFunds && user.balance < normalizedAmount) {
+        throw AppError.conflict('The balance is insufficient');
+      }
 
-    return {
-      transaction,
-      ...balanceState
-    };
+      const transaction = await Transaction.create({
+        user_id: userId,
+        amount: normalizedAmount,
+        type,
+        reason,
+        reason_data: reasonData || {},
+        executed_at: executed ? new Date() : null
+      }, { transaction: dbTransaction });
+
+      const signedAmount = getSignedAmount(transaction);
+      const balanceState = transaction.executed_at
+        ? await this.applyBalanceDelta(userId, signedAmount, 0, dbTransaction)
+        : await this.applyBalanceDelta(
+          userId,
+          0,
+          UNCLAIMED_REASONS.includes(reason) ? signedAmount : 0,
+          dbTransaction
+        );
+
+      if (transaction.executed_at) {
+        await this.applyWager(userId, reason, type, normalizedAmount, dbTransaction);
+      }
+
+      return {
+        transaction,
+        ...balanceState
+      };
+    });
+  }
+
+  // Moves a pending ledger row to executed and applies it to the balance.
+  // The caller must hold the user row lock and the transaction row lock.
+  async executeLedgerEntry(transaction, dbTransaction, reasonDataPatch = null) {
+    const signedAmount = getSignedAmount(transaction);
+    const wasUnclaimed = UNCLAIMED_REASONS.includes(transaction.reason);
+
+    transaction.executed_at = new Date();
+
+    if (reasonDataPatch) {
+      transaction.reason_data = {
+        ...transaction.reason_data,
+        ...reasonDataPatch,
+      };
+    }
+
+    await transaction.save({ transaction: dbTransaction });
+
+    return this.applyBalanceDelta(
+      transaction.user_id,
+      signedAmount,
+      wasUnclaimed ? -signedAmount : 0,
+      dbTransaction
+    );
   }
 
   async collect(userId) {
     return sequelize.transaction(async (transaction) => {
-      await Storage.db.transaction.update(
+      await this.lockUser(userId, transaction);
+
+      const pendingRewards = await Transaction.findAll({
+        where: {
+          user_id: userId,
+          reason: {
+            [Op.in]: UNCLAIMED_REASONS
+          },
+          executed_at: {
+            [Op.is]: null
+          }
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE
+      });
+
+      if (pendingRewards.length === 0) {
+        return this.getBalanceState(userId, transaction);
+      }
+
+      await Transaction.update(
         {
-          executed_at: Date.now()
+          executed_at: new Date()
         },
         {
           where: {
-            user_id: userId,
-            reason: {
-              [Op.in]: ['rakeback', 'agency']
-            },
-            executed_at: {
-              [Op.is]: null
+            id: {
+              [Op.in]: pendingRewards.map((item) => item.id)
             }
           },
           transaction
         }
-      )
+      );
 
-      return this.updateUserBalance(userId, transaction);
+      const total = Money.roundAmount(
+        pendingRewards.reduce((sum, item) => sum + getSignedAmount(item), 0)
+      );
+
+      return this.applyBalanceDelta(userId, total, -total, transaction);
     });
+  }
+
+  async inTransaction(t, fn) {
+    return t ? fn(t) : sequelize.transaction(fn);
+  }
+
+  async lockUser(userId, t) {
+    const user = await User.findOne({
+      where: {
+        id: userId
+      },
+      transaction: t,
+      lock: t.LOCK.UPDATE
+    });
+
+    if (!user) {
+      throw AppError.notFound('User not found');
+    }
+
+    return user;
+  }
+
+  // Locks the owner first and the ledger row second, the same order
+  // createLedgerEntry and collect use.
+  async lockTransactionWithUser(transactionId, t) {
+    const snapshot = await Transaction.findOne({
+      where: {
+        id: transactionId
+      },
+      transaction: t
+    });
+
+    if (!snapshot) {
+      throw AppError.notFound('Transaction not found');
+    }
+
+    await this.lockUser(snapshot.user_id, t);
+
+    return Transaction.findOne({
+      where: {
+        id: transactionId
+      },
+      transaction: t,
+      lock: t.LOCK.UPDATE
+    });
+  }
+
+  // Wagering (users.wager_remaining): a deposit by gift adds what has to be
+  // bet before it can be withdrawn; a bet takes off what it covers.
+  async applyWager(userId, reason, type, amount, t) {
+    let sql = null;
+    let delta = 0;
+
+    if (reason === GIFT_DEPOSIT_REASON && type === 'increase') {
+      delta = Number(amount) * Math.max(Number(GiftMarketConfig().depositWagerMultiplier) || 0, 0);
+      sql = `"wager_remaining" + CAST(:delta AS DECIMAL(18, 2))`;
+    } else if (reason === BET_REASON && type === 'decrease') {
+      delta = Number(amount);
+      sql = `GREATEST("wager_remaining" - CAST(:delta AS DECIMAL(18, 2)), 0)`;
+    }
+
+    if (!sql || !(delta > 0)) {
+      return;
+    }
+
+    await sequelize.query(
+      `UPDATE "users" SET "wager_remaining" = ${sql} WHERE "id" = :userId;`,
+      { replacements: { userId, delta: delta.toFixed(2) }, transaction: t }
+    );
+  }
+
+  // What still has to be bet before the whole balance can be withdrawn.
+  async getWagerRemaining(userId, t) {
+    const user = await User.findOne({ where: { id: userId }, attributes: ['wager_remaining'], transaction: t });
+    return user ? Number(user.wager_remaining) : 0;
+  }
+
+  async applyBalanceDelta(userId, balanceDelta, unclaimedDelta, t) {
+    const [rows] = await sequelize.query(
+      `UPDATE "users"
+         SET "balance" = "balance" + CAST(:balanceDelta AS DECIMAL(18, 2)),
+             "unclaimed_balance" = "unclaimed_balance" + CAST(:unclaimedDelta AS DECIMAL(18, 2)),
+             "updatedAt" = NOW()
+       WHERE "id" = :userId
+       RETURNING "balance", "unclaimed_balance";`,
+      {
+        replacements: {
+          userId,
+          balanceDelta: Number(balanceDelta || 0).toFixed(2),
+          unclaimedDelta: Number(unclaimedDelta || 0).toFixed(2),
+        },
+        transaction: t
+      }
+    );
+
+    if (!rows || rows.length === 0) {
+      throw AppError.notFound('User not found');
+    }
+
+    return {
+      balance: Number(rows[0].balance),
+      unclaimed_balance: Number(rows[0].unclaimed_balance)
+    };
+  }
+
+  async getBalanceState(userId, t) {
+    const user = await User.findOne({
+      where: {
+        id: userId
+      },
+      attributes: ['id', 'balance', 'unclaimed_balance'],
+      transaction: t
+    });
+
+    if (!user) {
+      throw AppError.notFound('User not found');
+    }
+
+    return {
+      balance: user.balance,
+      unclaimed_balance: user.unclaimed_balance
+    };
   }
 
   async getStats(userId) {
@@ -569,50 +1425,47 @@ class TransactionsController {
     return { uncollectedTotal, lastCollection }
   }
 
-  async updateUserBalance(userId, t) {
-    const executedTransactions = await Storage.db.transaction.findAll({
-      where: {
-        user_id: userId,
-        executed_at: {
-          [Op.not]: null
-        }
-      },
-      lock: false,
-      transaction: t
-    });
+  // Rebuilds the stored balance from the ledger. Regular operations no longer
+  // call this: it is a reconciliation tool for checking or repairing drift.
+  async recalculateUserBalance(userId, t) {
+    return this.inTransaction(t, async (dbTransaction) => {
+      await this.lockUser(userId, dbTransaction);
 
-    const pendingTransactions = await Storage.db.transaction.findAll({
-      where: {
-        user_id: userId,
-        reason: {
-          [Op.in]: ['rakeback', 'agency']
+      const [rows] = await sequelize.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN "executed_at" IS NOT NULL
+             THEN (CASE WHEN "type" = 'increase' THEN "amount" ELSE -"amount" END) ELSE 0 END), 0) AS "balance",
+           COALESCE(SUM(CASE WHEN "executed_at" IS NULL AND "reason" IN (:unclaimedReasons)
+             THEN (CASE WHEN "type" = 'increase' THEN "amount" ELSE -"amount" END) ELSE 0 END), 0) AS "unclaimed_balance"
+         FROM "transactions"
+         WHERE "user_id" = :userId;`,
+        {
+          replacements: {
+            userId,
+            unclaimedReasons: UNCLAIMED_REASONS,
+          },
+          transaction: dbTransaction
+        }
+      );
+
+      const balance = Money.roundAmount(rows[0].balance);
+      const unclaimedBalance = Money.roundAmount(rows[0].unclaimed_balance);
+
+      await User.update({
+        balance,
+        unclaimed_balance: unclaimedBalance
+      }, {
+        where: {
+          id: userId
         },
-        executed_at: {
-          [Op.is]: null
-        }
-      },
-      lock: false,
-      transaction: t
+        transaction: dbTransaction
+      });
+
+      return {
+        balance,
+        unclaimed_balance: unclaimedBalance
+      };
     });
-
-    const balance = calculateBalance(executedTransactions);
-    const unclaimedBalance = calculateBalance(pendingTransactions);
-
-    await Storage.db.user.update({
-      balance,
-      unclaimed_balance: unclaimedBalance
-    }, {
-      where: {
-        id: userId
-      },
-      lock: false,
-      transaction: t
-    });
-
-    return {
-      balance,
-      unclaimed_balance: unclaimedBalance
-    };
   }
 
   /*async updateUserBalance(userId) {
@@ -667,8 +1520,15 @@ class TransactionsController {
   }*/
 }
 
-async function sendTon(to, value) {
-  // open wallet v4 (notice the correct wallet version here)
+// Errors after the transfer may have reached the network are marked
+// `payoutMayHaveBeenSent`: the caller must not send it again.
+function mayHaveBeenSent(error) {
+  const wrapped = error instanceof Error ? error : new Error(String(error));
+  wrapped.payoutMayHaveBeenSent = true;
+  return wrapped;
+}
+
+async function sendTon(to, value, comment) {
   const mnemonic = Config.mnemonic;
   const key = await mnemonicToWalletKey(mnemonic.split(" "));
   const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
@@ -676,35 +1536,51 @@ async function sendTon(to, value) {
   const endpoint = await getHttpEndpoint({ network: Config.network || "testnet" });
   const client = new TonClient({ endpoint });
 
-  // make sure wallet is deployed
-  /*if (!await client.isContractDeployed(wallet.address)) {
-    return console.log("wallet is not deployed");
-  }*/
-
   const walletContract = client.open(wallet);
   const seqno = await walletContract.getSeqno();
-  await walletContract.sendTransfer({
-    secretKey: key.secretKey,
-    seqno: seqno,
-    messages: [
-      internal({
-        to: to,
-        value: value * 1000000000,
-        body: "", // optional comment
-        bounce: false,
-      })
-    ]
-  });
 
-  // wait until confirmed
-  let currentSeqno = seqno;
-  while (currentSeqno === seqno) {
-    console.log("waiting for transaction to confirm...");
-    await sleep(1500);
-    currentSeqno = await walletContract.getSeqno();
+  // From here on the transfer may reach the network even if a call fails.
+  try {
+    await walletContract.sendTransfer({
+      secretKey: key.secretKey,
+      seqno: seqno,
+      messages: [
+        internal({
+          to: to,
+          // Whole nanotons as a bigint: no float rounding on the way out.
+          value: BigInt(Math.round(value * 1000000000)),
+          body: comment || "",
+          bounce: false,
+        })
+      ]
+    });
+  } catch (error) {
+    throw mayHaveBeenSent(error);
   }
-  console.log("transaction confirmed!");
+
+  // Confirmed once the wallet's seqno moves on.
+  const deadline = Date.now() + TON_CONFIRM_TIMEOUT_MS;
+  let currentSeqno = seqno;
+
+  while (currentSeqno === seqno) {
+    if (Date.now() > deadline) {
+      throw mayHaveBeenSent(new Error('The TON transfer was not confirmed in time'));
+    }
+
+    await sleep(1500);
+
+    try {
+      currentSeqno = await walletContract.getSeqno();
+    } catch (_error) {
+      // A failed check is retried until the deadline.
+    }
+  }
 }
+
+function buildTonPayoutComment(transactionId) {
+  return `Withdrawal #${transactionId}`;
+}
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -713,12 +1589,20 @@ let Transactions = new TransactionsController();
 
 module.exports = Transactions;
 
-function calculateBalance(transactions) {
-  const total = transactions.reduce((accum, transaction) => {
-    return transaction.type === 'increase' ? accum + transaction.amount : accum - transaction.amount;
-  }, 0);
+function getSignedAmount(transaction) {
+  return transaction.type === 'increase' ? transaction.amount : -transaction.amount;
+}
 
-  return Money.roundAmount(total);
+function getDepositTtlMs(reason) {
+  const minutes = reason === CRYPTOBOT_DEPOSIT_REASON
+    ? Number(DepositsConfig.cryptoBotTtlMinutes)
+    : Number(DepositsConfig.walletTtlMinutes);
+
+  return (Number.isFinite(minutes) && minutes > 0 ? minutes : 30) * 60_000;
+}
+
+function buildDepositExpiry(reason) {
+  return new Date(Date.now() + getDepositTtlMs(reason)).toISOString();
 }
 
 function parseAmount(value) {
@@ -726,6 +1610,39 @@ function parseAmount(value) {
     return Money.normalizeAmount(value);
   } catch (error) {
     throw AppError.badRequest(error.message);
+  }
+}
+
+function parseWithdrawAmount(value, minimum) {
+  const amount = parseAmount(value);
+  const min = Number(minimum);
+
+  if (Number.isFinite(min) && amount < min) {
+    throw AppError.badRequest(`Minimum withdrawal amount is ${min}`);
+  }
+
+  return amount;
+}
+
+function buildPayoutQuoteData(payout) {
+  return {
+    payout_amount: payout.amount,
+    payout_currency: payout.currency,
+    payout_usd_amount: payout.usdAmount,
+    payout_rate_usd: payout.rateUsd,
+    payout_rate_at: payout.ratesUpdatedAt,
+  };
+}
+
+// The same TON address may be written in raw ("0:ab..") or user-friendly
+// ("UQ..", "EQ..") form.
+function isSameTonAddress(left, right) {
+  const { Address } = require('@ton/ton');
+
+  try {
+    return Address.parse(String(left).trim()).equals(Address.parse(String(right).trim()));
+  } catch (_error) {
+    return String(left).trim() === String(right).trim();
   }
 }
 
@@ -752,7 +1669,18 @@ function getTransactionStatus(transaction) {
     return getWithdrawStatus(transaction);
   }
 
-  return transaction.executed_at ? WITHDRAW_STATUS_COMPLETED : WITHDRAW_STATUS_PENDING;
+  if (transaction.executed_at) {
+    return WITHDRAW_STATUS_COMPLETED;
+  }
+
+  if (
+    PENDING_DEPOSIT_REASONS.includes(transaction.reason) &&
+    transaction.reason_data?.status === DEPOSIT_STATUS_EXPIRED
+  ) {
+    return DEPOSIT_STATUS_EXPIRED;
+  }
+
+  return WITHDRAW_STATUS_PENDING;
 }
 
 function serializeTransaction(transaction) {

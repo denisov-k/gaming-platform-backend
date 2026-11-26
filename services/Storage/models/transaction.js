@@ -20,5 +20,21 @@ module.exports = (sequelize, Sequelize) => {
       type: Sequelize.DATE,
       allowNull: true
     }
+  }, {
+    // Kept in sync with migration 003_deposit-hardening, which also adds the
+    // expression indexes on reason_data that sync() cannot describe.
+    indexes: [
+      {
+        name: 'transactions_user_id_executed_at_idx',
+        fields: ['user_id', 'executed_at']
+      },
+      {
+        name: 'transactions_pending_reason_idx',
+        fields: ['reason'],
+        where: {
+          executed_at: null
+        }
+      }
+    ]
   });
 };

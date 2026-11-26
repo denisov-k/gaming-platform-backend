@@ -25,6 +25,14 @@ class AppError extends Error {
   static conflict(message, details = null) {
     return new AppError(409, message, details);
   }
+
+  static tooManyRequests(message, details = null) {
+    return new AppError(429, message, details);
+  }
+
+  static serviceUnavailable(message, details = null) {
+    return new AppError(503, message, details);
+  }
 }
 
 module.exports = AppError;
