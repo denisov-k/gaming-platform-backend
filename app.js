@@ -60,6 +60,7 @@ function createApp() {
   app.use("/auth", require("./routes/auth"));
   app.use("/api", require("./routes/api"));
   app.use("/health", require("./routes/health"));
+  app.use("/media", require("./routes/media"));
   app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(swaggerSpec));
 
   app.use("/games", requireAuth, require("./routes/games"));
