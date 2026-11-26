@@ -4,6 +4,12 @@ const User = Storage.db.user;
 const ReffererLink = Storage.db.referrerLink;
 const Transaction = Storage.db.transaction;
 const Money = require("../../services/Money");
+const AppError = require("../../services/HttpError");
+
+// Roles: see services/Storage/initial.js.
+const ADMIN_ROLE_ID = 3;
+const SUPERAGENT_ROLE_ID = 5;
+const MAX_PERCENT = 100;
 
 class RefferalsController {
 
@@ -66,12 +72,41 @@ class RefferalsController {
     return mappedList
   }
 
+  // Who may create what:
+  //   - agent links (they make the invitee an agent): superagents and admins;
+  //   - a rakeback share for the invitee: up to the creator's own share (an
+  //     admin up to 100%), so nobody can hand out more than they get;
+  //   - commission: a percentage, 0-100.
   async createLink(userId, rakeback, commission, reusable, type) {
+    const creator = await User.findOne({ where: { id: userId } });
+
+    if (!creator) {
+      throw AppError.notFound('User not found');
+    }
+
+    const isAdmin = creator.role_id === ADMIN_ROLE_ID;
+
+    if (type === 'agent' && !isAdmin && creator.role_id !== SUPERAGENT_ROLE_ID) {
+      throw AppError.forbidden('Only superagents can invite agents');
+    }
+
+    const requestedRakeback = Number(rakeback) || 0;
+    const maxRakeback = isAdmin ? MAX_PERCENT : Math.min(Number(creator.rakeback) || 0, MAX_PERCENT);
+
+    if (requestedRakeback < 0 || requestedRakeback > maxRakeback) {
+      throw AppError.badRequest(`Rakeback must be between 0 and ${maxRakeback}`);
+    }
+
+    const requestedCommission = Number(commission) || 0;
+    if (requestedCommission < 0 || requestedCommission > MAX_PERCENT) {
+      throw AppError.badRequest(`Commission must be between 0 and ${MAX_PERCENT}`);
+    }
+
     return await ReffererLink.create({
       user_id: userId,
       reusable,
-      rakeback,
-      commission,
+      rakeback: requestedRakeback,
+      commission: requestedCommission,
       type
     });
   }

@@ -14,8 +14,8 @@ const referralTypeSchema = z.object({
 
 const createLinkSchema = z.object({
   body: z.object({
-    rakeback: z.coerce.number().min(0).optional().nullable(),
-    commission: z.coerce.number().min(0).optional().nullable(),
+    rakeback: z.coerce.number().min(0).max(100).optional().nullable(),
+    commission: z.coerce.number().min(0).max(100).optional().nullable(),
     reusable: z.coerce.boolean(),
     type: z.enum(['player', 'agent']),
   }),
