@@ -1,8 +1,18 @@
 let router = require("express").Router();
 
 const Auth = require("../controllers/Auth");
-const { requireAuth, asyncHandler, validate } = require('../middleware');
+const { requireAuth, asyncHandler, validate, rateLimit } = require('../middleware');
 const z = require("../middleware/validate").z;
+const Config = require('../services/Config').data;
+
+// Per address, before anything else is done with the request. Wrong
+// passwords are also counted per email (see the controller).
+const authIpLimiter = rateLimit({
+  name: 'auth-ip',
+  windowMs: 60_000,
+  max: Math.max(1, Number(Config.auth.ipLimitPerMinute) || 20),
+  keyBy: (req) => `ip:${req.ip}`,
+});
 
 const signUpSchema = z.object({
   body: Auth.schemas.signUpSchema,
@@ -24,15 +34,15 @@ const telegramSchema = z.object({
   query: z.object({}).optional().default({}),
 });
 
-router.post("/sign_up", validate(signUpSchema), asyncHandler(async (req, res) => {
+router.post("/sign_up", authIpLimiter, validate(signUpSchema), asyncHandler(async (req, res) => {
   await Auth.signUp(req, res);
 }));
 
-router.post("/sign_in", validate(signInSchema), asyncHandler(async (req, res) => {
+router.post("/sign_in", authIpLimiter, validate(signInSchema), asyncHandler(async (req, res) => {
   await Auth.signIn(req, res);
 }));
 
-router.post("/telegram", validate(telegramSchema), asyncHandler(async (req, res) => {
+router.post("/telegram", authIpLimiter, validate(telegramSchema), asyncHandler(async (req, res) => {
   await Auth.telegram(req, res);
 }));
 

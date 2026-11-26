@@ -3,11 +3,19 @@ const User = Storage.db.user;
 const Session = Storage.db.session;
 const Wallet = Storage.db.wallet;
 const Role = Storage.db.role;
+
+// Role 1 is 'user', 4 is 'agent' (see services/Storage/initial.js).
+const DEFAULT_ROLE_ID = 1;
+const AGENT_ROLE_ID = 4;
+// Rakeback is a percentage of the rake: never more than all of it.
+const MAX_RAKEBACK_PERCENT = 100;
+const DEFAULT_ROLE_NAME = 'user';
 const ReferrerLink = Storage.db.referrerLink;
+const { Op, Sequelize } = require('sequelize');
 
 const Transactions = require("../Transactions");
 
-//const Config = require('../../services/Config').data['auth'];
+const Config = require('../../services/Config').data;
 const tgSecret = require('../../services/Config').data['telegram']['secret'];
 
 const bcrypt = require("bcryptjs");
@@ -17,6 +25,28 @@ const { z } = require('zod');
 const Audit = require('../../services/Audit');
 const AppError = require('../../services/HttpError');
 const { isSecureCookiesEnabled, buildSessionCookieOptions, buildSessionCookieClearOptions } = require('../../services/auth-cookies');
+const { failureCounter } = require('../../middleware/rateLimit');
+
+// Wrong passwords per email, from any address: guessing one account's
+// password from many addresses stops here.
+const failedSignIns = failureCounter({
+  windowMs: Math.max(1, Number(Config.auth.failedSignInWindowMinutes) || 15) * 60_000,
+  max: Math.max(1, Number(Config.auth.failedSignInLimit) || 5),
+});
+
+// One answer for an unknown email, an account without a password and a wrong
+// password, so the answer does not tell which emails are registered.
+const INVALID_CREDENTIALS = 'Invalid email or password';
+
+// Compared against when there is no hash to check, so an unknown email takes
+// as long to answer as a wrong password.
+let dummyPasswordHash = null;
+function getDummyPasswordHash() {
+  if (!dummyPasswordHash) {
+    dummyPasswordHash = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
+  }
+  return dummyPasswordHash;
+}
 
 const signUpSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -39,6 +69,10 @@ const signInSchema = z.object({
 class AuthController {
 
   async signUp(req, res) {
+    if (!Config.auth.emailSignUp) {
+      throw AppError.forbidden('Sign-up by email is closed. Open the app in Telegram.');
+    }
+
     const { email, password, name, referrerId, referrerLinkId } = req.body;
 
     const existingUser = await User.findOne({
@@ -49,31 +83,7 @@ class AuthController {
       throw AppError.conflict('Email already registered');
     }
 
-    let referrer = {};
-    let referrerLink = {};
-    let roleId = 1;
-    let rakeback = 0;
-    let rakebackLimit = 0;
-
-    if (referrerLinkId) {
-      referrerLink = await getReferrerLinkById(referrerLinkId);
-    }
-
-    if (referrerLink.id) {
-      if (!referrerLink.reusable && referrerLink.activations >= 1) {
-        throw AppError.conflict('Referral link already used');
-      }
-
-      referrer = await getReferrerById(referrerLink.user_id);
-      rakeback = referrerLink.rakeback;
-      rakebackLimit = referrerLink.commission;
-    } else {
-      referrer = await getReferrerById(referrerId);
-    }
-
-    if (referrerLink.type === 'agent') {
-      roleId = 4;
-    }
+    const referral = await resolveReferral({ referrerId, referrerLinkId });
 
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
@@ -82,16 +92,10 @@ class AuthController {
       email,
       password_hash: passwordHash,
       name,
-      referrer_id: referrer.id,
-      role_id: roleId,
-      rakeback,
-      limit: rakebackLimit
-    });
-
-    if (referrerLink.id) {
-      referrerLink.activations = referrerLink.activations + 1;
-      await referrerLink.save();
-    }
+      referrer_id: referral.referrerId,
+      role_id: referral.roleId,
+      rakeback: referral.rakeback,
+    }, referral.link);
 
     await createSessionAndSetCookie(req, res, user);
     Audit.log('auth.sign_up.success', req, { createdUserId: user.id });
@@ -107,26 +111,33 @@ class AuthController {
 
   async signIn(req, res) {
     const { email, password } = req.body;
+    const attemptKey = String(email).trim().toLowerCase();
+
+    const retryAfter = failedSignIns.blockedFor(attemptKey);
+    if (retryAfter) {
+      res.set('Retry-After', String(retryAfter));
+      Audit.log('auth.sign_in.blocked', req, { email: attemptKey });
+      throw AppError.tooManyRequests('Too many failed attempts. Please try again later.');
+    }
 
     const user = await User.findOne({
       where: { email },
       include: Role
     });
 
-    if (!user) {
-      throw AppError.unauthorized('User with the specified email does not exist');
+    const isValid = await bcrypt.compare(password, user?.password_hash || getDummyPasswordHash());
+
+    if (!user || !user.password_hash || !isValid) {
+      failedSignIns.fail(attemptKey);
+
+      if (user && !user.password_hash) {
+        Audit.log('auth.password_missing', req, { authenticatedUserId: user.id });
+      }
+
+      throw AppError.unauthorized(INVALID_CREDENTIALS);
     }
 
-    if (!user.password_hash) {
-      Audit.log('auth.password_missing', req, { authenticatedUserId: user.id });
-      throw AppError.unauthorized('Password sign-in is not available for this account');
-    }
-
-    const isValid = await bcrypt.compare(password, user.password_hash);
-    if (!isValid) {
-      throw AppError.unauthorized('Invalid credentials');
-    }
-
+    failedSignIns.reset(attemptKey);
     await createSessionAndSetCookie(req, res, user);
     Audit.log('auth.sign_in.success', req, { authenticatedUserId: user.id });
 
@@ -136,7 +147,7 @@ class AuthController {
       name: user.name,
       telegram_id: user.telegram_id,
       balance: user.balance,
-      role: user.role.name
+      role: user.role?.name || DEFAULT_ROLE_NAME
     });
   }
 
@@ -162,7 +173,9 @@ class AuthController {
       name: session.user.name,
       photo_url: session.user.photo_url,
       telegram_id: session.user.telegram_id,
-      role: session.user.role.name,
+      // Accounts created before roles were assigned on Telegram sign-in may
+      // have none; they are regular users.
+      role: session.user.role?.name || DEFAULT_ROLE_NAME,
       rakeback: session.user.rakeback,
       agency: session.user.agency,
       balance: session.user.balance || 0,
@@ -202,14 +215,30 @@ class AuthController {
       }
     });
 
+    const telegramName = buildTelegramName(tgUser);
 
     if (!user) {
+      // The invite comes in start_param ("?startapp=..." of the link), which
+      // is part of the signed init data: "<user id>" for a player's invite,
+      // "x<link id>" for a referral link, and a traffic source tag.
+      const startParam = parseStartParam(tgData.start_param);
+      const referral = await resolveReferral(startParam);
+
       user = await createUser({
         telegram_id: tgUser.id,
-        name: `${tgUser.first_name} ${tgUser.last_name}`,
+        source: startParam.source || null,
+        name: telegramName,
         photo_url: tgUser.photo_url,
-        referrer_id: 1,
-      })
+        referrer_id: referral.referrerId,
+        role_id: referral.roleId,
+        rakeback: referral.rakeback,
+      }, referral.link);
+    } else if (user.name !== telegramName || (tgUser.photo_url && user.photo_url !== tgUser.photo_url)) {
+      // Keep the name and photo in step with the Telegram profile.
+      await user.update({
+        name: telegramName,
+        ...(tgUser.photo_url ? { photo_url: tgUser.photo_url } : {}),
+      });
     }
 
     await createSessionAndSetCookie(req, res, user);
@@ -243,10 +272,18 @@ class AuthController {
 
 }
 
-async function createUser(data) {
-  const user = await User.create(data);
+async function createUser(data, referralLink = null) {
+  const user = await Storage.db.sequelize.transaction(async (transaction) => {
+    await claimReferralLink(referralLink, transaction);
+    return User.create(data, { transaction });
+  });
 
-  await Transactions.increase(user.id, 100, 'registration', {}, true);
+  // A sign-up bonus only if one is configured (REGISTRATION_BONUS, default 0):
+  // a free withdrawable amount per account invites mass sign-ups.
+  const bonus = Number(Config.registrationBonus) || 0;
+  if (bonus > 0) {
+    await Transactions.increase(user.id, bonus, 'registration', {}, true);
+  }
 
   return User.findOne({
     where: {
@@ -267,6 +304,102 @@ async function getActiveSession(req, res) {
   }
 
   return session;
+}
+
+// "Name Surname", or whatever part Telegram has; a missing part is never
+// written as "undefined".
+function buildTelegramName(tgUser) {
+  const name = [tgUser.first_name, tgUser.last_name]
+    .map((part) => String(part || '').trim())
+    .filter(Boolean)
+    .join(' ');
+
+  return name || (tgUser.username ? `@${tgUser.username}` : 'Player');
+}
+
+// start_param of the link the app was opened with ("?startapp=..."):
+//   "<user id>"            a player's invite
+//   "x<link id>"           a referral link
+//   "<source>"             a traffic source tag, e.g. "tgads-nov"
+//   "<invite>_<source>"    both, e.g. "x12_tgads-nov"; "_<source>" also works
+// A source tag is letters, digits, "-" and "_" (stored in lower case); a tag
+// of digits only, or "x" and digits, needs the leading "_".
+function parseStartParam(value) {
+  const param = String(value || '').trim();
+  const combined = /^(x?\d{1,12})?_(.+)$/.exec(param);
+  const invite = combined ? (combined[1] || '') : param;
+  const result = {};
+
+  if (/^x\d{1,12}$/.test(invite)) {
+    result.referrerLinkId = Number(invite.slice(1));
+  } else if (/^\d{1,12}$/.test(invite)) {
+    result.referrerId = Number(invite);
+  }
+
+  const tag = combined ? combined[2] : (result.referrerLinkId || result.referrerId ? '' : param);
+
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(tag)) {
+    result.source = tag.toLowerCase();
+  }
+
+  return result;
+}
+
+// Who invited a new account and on what terms. Without a valid invite the
+// account belongs to user 1. A referral link can be used up; its rakeback
+// share is capped (see Refferals.createLink, which checks it on creation).
+async function resolveReferral({ referrerId, referrerLinkId } = {}) {
+  if (referrerLinkId) {
+    const link = await getReferrerLinkById(referrerLinkId);
+
+    if (link) {
+      if (!link.reusable && link.activations >= 1) {
+        throw AppError.conflict('Referral link already used');
+      }
+
+      const referrer = await getReferrerById(link.user_id);
+
+      return {
+        referrerId: referrer.id || 1,
+        roleId: link.type === 'agent' ? AGENT_ROLE_ID : DEFAULT_ROLE_ID,
+        rakeback: Math.min(Math.max(Number(link.rakeback) || 0, 0), MAX_RAKEBACK_PERCENT),
+        link,
+      };
+    }
+  }
+
+  const referrer = referrerId ? await getReferrerById(referrerId) : {};
+
+  return {
+    referrerId: referrer.id || 1,
+    roleId: DEFAULT_ROLE_ID,
+    rakeback: 0,
+    link: null,
+  };
+}
+
+// Counts a use of the link in the same transaction as the new account. For
+// a one-time link the update only matches while it is unused, so of two
+// sign-ups at once exactly one gets it; the other is refused.
+async function claimReferralLink(link, transaction) {
+  if (!link) {
+    return;
+  }
+
+  const [claimed] = await ReferrerLink.update(
+    { activations: Sequelize.literal('"activations" + 1') },
+    {
+      where: {
+        id: link.id,
+        [Op.or]: [{ reusable: true }, { activations: 0 }],
+      },
+      transaction,
+    }
+  );
+
+  if (!claimed) {
+    throw AppError.conflict('Referral link already used');
+  }
 }
 
 async function getReferrerById(id = 1) {

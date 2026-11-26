@@ -31,8 +31,17 @@ module.exports = (sequelize, Sequelize) => {
       type: Sequelize.INTEGER,
       allowNull: true
     },
+    // Traffic source tag of the link the account was created from; added by
+    // migration 012_user-source. Reported by services/TrafficStats.
+    source: {
+      type: Sequelize.STRING(64),
+      allowNull: true
+    },
     balance: createMoneyColumn('balance', Sequelize),
     unclaimed_balance: createMoneyColumn('unclaimed_balance', Sequelize),
+    // Still to be bet before the whole balance can be withdrawn (deposits by
+    // gift raise it, bets lower it; migration 016).
+    wager_remaining: createMoneyColumn('wager_remaining', Sequelize),
     rakeback: {
       type: Sequelize.INTEGER,
       allowNull: false,
