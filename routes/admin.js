@@ -1,6 +1,10 @@
 let router = require("express").Router();
 const Transactions = require("../controllers/Transactions");
 const Users = require("../controllers/Users");
+const GiftStock = require("../services/GiftStock");
+const GiftMarket = require("../services/GiftMarket");
+const DemoStats = require("../services/DemoStats");
+const TrafficStats = require("../services/TrafficStats");
 const { asyncHandler, validate } = require("../middleware");
 const z = require("../middleware/validate").z;
 const AppError = require("../services/HttpError");
@@ -26,14 +30,24 @@ const executeTransactionSchema = z.object({
 
 const rejectTransactionSchema = executeTransactionSchema;
 
+// price: manual price in balance units; null returns the gift to market pricing.
+const giftPriceSchema = z.object({
+  body: z.object({
+    id: z.coerce.number().int().positive(),
+    price: z.union([z.coerce.number().positive().max(1000000), z.null()]),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+
 const updateUserSchema = z.object({
   body: z.object({
     user_id: z.coerce.number().int().positive(),
     name: z.string().optional(),
     password: z.string().optional(),
     referrer_id: z.coerce.number().int().positive().optional(),
-    rakeback: z.coerce.number().min(0).optional(),
-    agency: z.coerce.number().min(0).optional(),
+    rakeback: z.coerce.number().min(0).max(100).optional(),
+    agency: z.coerce.number().min(0).max(100).optional(),
     role_id: z.coerce.number().int().positive().optional(),
   }),
   params: z.object({}).optional().default({}),
@@ -65,13 +79,154 @@ router.post("/transactions/reject", validate(rejectTransactionSchema), asyncHand
 }));
 
 
+// A withdrawal whose payout outcome is unknown ("processing"): look it up,
+// then record what happened. outcome: "sent" | "not_sent".
+const resolveWithdrawSchema = z.object({
+  body: z.object({
+    id: z.coerce.number().int().positive(),
+    outcome: z.enum(['sent', 'not_sent']),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+
+router.post("/transactions/check", validate(executeTransactionSchema), asyncHandler(async (req, res) => {
+  res.status(200).send(await Transactions.checkWithdrawPayout(req.body.id));
+}));
+
+router.post("/transactions/resolve", validate(resolveWithdrawSchema), asyncHandler(async (req, res) => {
+  const result = await Transactions.resolveWithdraw(req.body.id, req.body.outcome, req.user.id);
+  res.status(200).send(result);
+}));
+
+const withdrawalsSchema = z.object({
+  body: z.object({}).optional().default({}),
+  params: z.object({}).optional().default({}),
+  query: z.object({
+    status: z.enum(['pending', 'processing', 'completed', 'rejected', 'all']).optional().default('pending'),
+    limit: z.coerce.number().int().min(1).max(500).optional().default(100),
+  }),
+});
+
+router.get("/withdrawals", validate(withdrawalsSchema), asyncHandler(async (req, res) => {
+  res.status(200).send(await Transactions.listWithdrawals(req.query));
+}));
+
 router.get("/transactions/history", asyncHandler(async (_req, res) => {
   const result = await Transactions.getAllTransactions();
   res.status(200).send(result);
 }));
 
 
-router.get("/users/list", asyncHandler(async (req, res) => {
+// ---- Stock of collectible gifts (Telegram Business account) ----
+
+router.get("/gifts", asyncHandler(async (_req, res) => {
+  const connection = await GiftStock.getConnection();
+
+  res.status(200).send({
+    connection: connection
+      ? {
+        connected: Boolean(connection.is_enabled),
+        source: connection.source,
+        username: connection.username || null,
+        rights: connection.rights || null,
+      }
+      : { connected: false },
+    gifts: await GiftStock.listForAdmin(),
+  });
+}));
+
+router.post("/gifts/sync", asyncHandler(async (_req, res) => {
+  const summary = await GiftStock.sync();
+  res.status(200).send({ ...summary, gifts: await GiftStock.listForAdmin() });
+}));
+
+router.post("/gifts/prices/refresh", asyncHandler(async (_req, res) => {
+  const summary = await GiftStock.refreshMarketPrices();
+  res.status(200).send({ ...summary, gifts: await GiftStock.listForAdmin() });
+}));
+
+router.post("/gifts/price", validate(giftPriceSchema), asyncHandler(async (req, res) => {
+  const gift = await GiftStock.setPrice(req.body.id, req.body.price);
+  res.status(200).send({ id: gift.id, name: gift.name, price: gift.price, status: gift.status });
+}));
+
+// ---- Gift deposits and withdrawals through Telegram's market ----
+
+// The account, its Stars, the rates, the accepted collections and the gifts
+// received.
+router.get("/gift-market", asyncHandler(async (_req, res) => {
+  res.status(200).send(await GiftMarket.getStatus());
+}));
+
+// Collections on resale, to add to the accepted list.
+router.get("/gift-market/catalog", asyncHandler(async (_req, res) => {
+  res.status(200).send({ collections: await GiftMarket.getCatalog() });
+}));
+
+const marketCollectionSchema = z.object({
+  body: z.object({
+    gift_id: z.string().regex(/^\d{1,32}$/),
+    // Accepted on deposit and given out on withdrawal, together.
+    enabled: z.boolean().optional(),
+    deposit_enabled: z.boolean().optional(),
+    withdraw_enabled: z.boolean().optional(),
+    max_stars: z.number().int().positive().nullable().optional(),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+
+router.post("/gift-market/collections", validate(marketCollectionSchema), asyncHandler(async (req, res) => {
+  await GiftMarket.saveCollection(req.body);
+  res.status(200).send(await GiftMarket.getStatus());
+}));
+
+router.post("/gift-market/floors/refresh", asyncHandler(async (_req, res) => {
+  await GiftMarket.refreshFloors();
+  res.status(200).send(await GiftMarket.getStatus());
+}));
+
+// Credits a held gift to its sender at the current price.
+router.post("/gift-market/gifts/credit", validate(executeTransactionSchema), asyncHandler(async (req, res) => {
+  await GiftMarket.creditHeldGift(req.body.id, req.user?.id || null);
+  res.status(200).send(await GiftMarket.getStatus());
+}));
+
+// Crash demo mode: demo players and how many went on to deposit.
+// ?days=30 (1..365), ?details=1 adds one row per player.
+const demoStatsSchema = z.object({
+  body: z.object({}).optional().default({}),
+  params: z.object({}).optional().default({}),
+  query: z.object({
+    days: z.coerce.number().int().min(1).max(365).optional().default(30),
+    details: z.enum(['0', '1']).optional().default('0'),
+  }),
+});
+
+router.get("/demo-stats", validate(demoStatsSchema), asyncHandler(async (req, res) => {
+  const report = await DemoStats.getReport({
+    days: req.query.days,
+    details: req.query.details === '1',
+  });
+  res.status(200).send(report);
+}));
+
+// Traffic sources: sign-ups, players, deposits and withdrawals of the accounts
+// created in the last ?days=30 (1..365), by the source tag of their link.
+const trafficStatsSchema = z.object({
+  body: z.object({}).optional().default({}),
+  params: z.object({}).optional().default({}),
+  query: z.object({
+    days: z.coerce.number().int().min(1).max(365).optional().default(30),
+  }),
+});
+
+router.get("/traffic-stats", validate(trafficStatsSchema), asyncHandler(async (req, res) => {
+  res.status(200).send(await TrafficStats.getReport({ days: req.query.days }));
+}));
+
+router.get("/users/list",asyncHandler(async (req, res) => {
   const result = await Users.getList(req.query.offset, req.query.limit);
   res.status(200).send(result);
 }));
