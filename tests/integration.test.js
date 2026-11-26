@@ -228,7 +228,7 @@ test('seeded admin account cannot be claimed with a new password', async () => {
   });
 
   assert.equal(response.status, 401);
-  assert.equal(response.body.error, 'Invalid credentials');
+  assert.equal(response.body.error, 'Invalid email or password');
 });
 
 test('health endpoints report liveness and readiness', async () => {
