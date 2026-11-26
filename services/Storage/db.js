@@ -38,6 +38,10 @@ function sequelize(Config) {
   db.game = require("./models/game.js")(sequelize, Sequelize);
   db.gameLink = require("./models/gameLink.js")(sequelize, Sequelize);
   db.item = require("./models/item.js")(sequelize, Sequelize);
+  db.appState = require("./models/appState.js")(sequelize, Sequelize);
+  db.stockGift = require("./models/stockGift.js")(sequelize, Sequelize);
+  db.marketCollection = require("./models/marketCollection.js")(sequelize, Sequelize);
+  db.marketGift = require("./models/marketGift.js")(sequelize, Sequelize);
 
   db.user.belongsTo(db.role, {
     foreignKey: "role_id"

@@ -36,6 +36,15 @@ async function start() {
     console.error(error);
   });
 
+  // Gift deposits and withdrawals through Telegram's market, when the market
+  // account is set up (see npm run gift_market_login).
+  require('./services/GiftMarket').start().then((started) => {
+    if (started) console.log('Gift market account is connected');
+  }).catch((error) => {
+    Audit.log('gift_market.start.failed', null, { error: error.message || String(error) });
+    console.error(error);
+  });
+
   startWalletListener().catch((error) => {
     Audit.log('wallet.listener.crashed', null, { error: error.message || String(error) });
     console.error(error);
