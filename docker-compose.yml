@@ -1,12 +1,22 @@
-version: '3.9'
-
 services:
   platform-backend:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: platform-backend
-    working_dir: /app
-    ports:
-      - "3000:3000"
-    restart: always
+    # Settings and secrets: see .env.example. Values are taken literally -
+    # do not wrap them in quotes.
+    env_file: .env
+    environment:
+      NODE_ENV: production
+    # The host's network: the API listens on the host's HTTP_PORT (3000), where
+    # nginx and the game server expect it (127.0.0.1:3000), and reaches the
+    # database by the address in .env. Close the port to the outside in the
+    # firewall: only nginx should be reachable.
+    network_mode: host
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
