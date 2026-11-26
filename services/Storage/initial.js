@@ -41,23 +41,13 @@ async function initial(options = {}) {
     name: "superagent"
   });
 
+  // Reward in balance units (1 unit = $1): kept well below what a channel
+  // subscriber costs in Telegram ads.
   await Task.create({
     name: "Subscribe on Telegram",
-    link: "https://t.me/kepka_tv",
-    reward: 100,
+    link: "https://t.me/gg_platform",
+    reward: 0.25,
     type: 'telegram'
-  });
-  await Task.create({
-    name: "Join in Chat",
-    link: "https://t.me/chat_kepka",
-    reward: 100,
-    type: 'telegram'
-  });
-  await Task.create({
-    name: "Follow on Youtube",
-    link: "https://youtube.com/channel/UCuRhjf4SOUDv98Wli3EkXcw",
-    reward: 100,
-    type: 'youtube'
   });
 
   await seedAdminUser(User);
@@ -95,7 +85,9 @@ async function initial(options = {}) {
   });
   await GameLink.create({
     game_id: 1,
-    value: 'https://' + (devMode ? 'localhost:8084' : 'crash.testtty.ru/play')
+    // In development the game is served under the platform's own address
+    // (the frontend dev server proxies /games/crash/).
+    value: devMode ? '/games/crash/' : 'https://crash.testtty.ru/play'
   });
   await GameLink.create({
     game_id: 4,
