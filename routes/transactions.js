@@ -37,6 +37,10 @@ const withdrawSchema = z.object({
         method: z.literal('gift'),
         giftId: z.string().trim().min(1).max(128),
       }),
+      z.object({
+        method: z.literal('stars'),
+        stars: z.coerce.number().int().positive().max(1_000_000),
+      }),
     ])
   ),
   params: z.object({}).optional().default({}),
@@ -122,6 +126,23 @@ router.post("/deposit/cryptobot", depositLimiter, validate(cryptoBotDepositSchem
 
 // Deposit by gift: the account to send a collectible to and what each
 // accepted collection is credited with.
+// USDT straight from an exchange to the player's own address
+// (services/ChainDeposits): the networks on offer, and the address.
+const chainAddressSchema = z.object({
+  body: z.object({ network: z.enum(['bsc', 'tron']) }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+
+router.get("/deposit/chain", quoteLimiter, asyncHandler(async (_req, res) => {
+  res.status(200).send(require("../services/ChainDeposits").options());
+}));
+
+router.post("/deposit/chain/address", depositLimiter, validate(chainAddressSchema), asyncHandler(async (req, res) => {
+  const address = await require("../services/ChainDeposits").addressFor(req.user.id, req.body.network);
+  res.status(200).send(address);
+}));
+
 router.get("/deposit/gift", quoteLimiter, asyncHandler(async (_req, res) => {
   res.status(200).send(await require("../services/GiftMarket").getDepositInfo());
 }));
