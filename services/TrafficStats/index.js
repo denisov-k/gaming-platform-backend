@@ -8,7 +8,7 @@
 const Storage = require('../Storage');
 
 // Every way money comes in: Stars, TON wallet, Crypto Bot.
-const DEPOSIT_REASONS = ['deposit', 'deposit_wallet', 'deposit_cryptobot', 'deposit_gift'];
+const DEPOSIT_REASONS = ['deposit', 'deposit_wallet', 'deposit_cryptobot', 'deposit_gift', 'deposit_chain'];
 const DAY_MS = 24 * 3600e3;
 // Accounts without an invite belong to user 1 (see resolveReferral).
 const ROOT_USER_ID = 1;

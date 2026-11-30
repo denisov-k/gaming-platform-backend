@@ -10,7 +10,7 @@ const Storage = require('../Storage');
 const AppError = require('../HttpError');
 
 // Every way money comes in: Stars, TON wallet, Crypto Bot.
-const DEPOSIT_REASONS = ['deposit', 'deposit_wallet', 'deposit_cryptobot', 'deposit_gift'];
+const DEPOSIT_REASONS = ['deposit', 'deposit_wallet', 'deposit_cryptobot', 'deposit_gift', 'deposit_chain'];
 const HOUR_MS = 3600e3;
 
 function median(values) {
