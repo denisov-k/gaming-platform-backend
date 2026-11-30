@@ -30,6 +30,7 @@
     "cookie-parser": "^1.4.6",
     "cors": "^2.8.5",
     "cross-env": "^7.0.2",
+    "ethers": "^6.13.4",
     "express": "^4.22.3",
     "express-validator": "^7.3.2",
     "jsonwebtoken": "^9.0.3",

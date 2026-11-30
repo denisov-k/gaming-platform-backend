@@ -41,6 +41,11 @@ function sequelize(Config) {
   db.appState = require("./models/appState.js")(sequelize, Sequelize);
   db.stockGift = require("./models/stockGift.js")(sequelize, Sequelize);
   db.marketCollection = require("./models/marketCollection.js")(sequelize, Sequelize);
+  db.raffle = require("./models/raffle.js")(sequelize, Sequelize);
+  db.analyticsEvent = require("./models/analyticsEvent.js")(sequelize, Sequelize);
+  db.starsTopup = require("./models/starsTopup.js")(sequelize, Sequelize);
+  db.depositAddress = require("./models/depositAddress.js")(sequelize, Sequelize);
+  db.chainDeposit = require("./models/chainDeposit.js")(sequelize, Sequelize);
   db.marketGift = require("./models/marketGift.js")(sequelize, Sequelize);
 
   db.user.belongsTo(db.role, {

@@ -45,6 +45,14 @@ async function start() {
     console.error(error);
   });
 
+  // USDT paid straight to players' own addresses (services/ChainDeposits).
+  if (require('./services/ChainDeposits').start()) console.log('On-chain USDT deposits are watched');
+
+  // The weekly prize draw for inviting friends (services/Raffle).
+  if (require('./services/Raffle').start()) console.log('Weekly prize draw is scheduled');
+  // Messages from the bot: the hourly check for idle balances (services/Notifier).
+  require('./services/Notifier').start();
+
   startWalletListener().catch((error) => {
     Audit.log('wallet.listener.crashed', null, { error: error.message || String(error) });
     console.error(error);

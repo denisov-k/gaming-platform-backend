@@ -408,6 +408,97 @@ async function main() {
     }
   });
 
+  await runTest('withdrawals in Stars: priced per Star, bought for the player\'s @username on approval', async () => {
+    const StarsTreasury = require('../services/StarsTreasury');
+    const AppError = require('../services/HttpError');
+    const ConfigData = require('../services/Config').data;
+    const player = await signUpUser(uniqueEmail('withdraw-stars'));
+    const admin = await signInAdmin();
+    const userId = player.body.id;
+    await Storage.db.user.update({ telegram_id: 777090 }, { where: { id: userId } });
+    await Transactions.increase(userId, 10, 'win', {}, true);
+
+    const saved = { ...ConfigData.withdrawals.stars };
+    const original = { blocker: StarsTreasury.blocker, quote: StarsTreasury.quote, pay: StarsTreasury.pay, statusOf: StarsTreasury.statusOf };
+    Object.assign(ConfigData.withdrawals.stars, { enabled: true, usdPerStar: 0.018, min: 50, max: 5000 });
+    const bought = [];
+    let payOutcome = 'success';
+    StarsTreasury.blocker = async () => null;
+    StarsTreasury.quote = async (stars, adminId, options) => {
+      bought.push({ stars, recipient: options.recipient });
+      return { id: 900 + bought.length, stars };
+    };
+    StarsTreasury.pay = async (id) => {
+      if (payOutcome === 'refused') throw AppError.conflict('Fragment API: not enough TON');
+      if (payOutcome === 'unclear') throw AppError.conflict('The payment may have been sent');
+      return { id, ton_cost: 1.5, usdt_cost: null };
+    };
+    StarsTreasury.statusOf = async () => (payOutcome === 'refused' ? 'failed' : payOutcome === 'unclear' ? 'unknown' : 'success');
+
+    const requestWithdraw = (json) => http.request('/transactions/withdraw', { method: 'POST', cookie: player.sessionCookie, json });
+    const approve = (id) => http.request('/admin/transactions/execute', { method: 'POST', cookie: admin.sessionCookie, json: { id } });
+
+    try {
+      // No @username yet: offered as unavailable, and refused.
+      let options = await http.request('/transactions/withdraw/options', { cookie: player.sessionCookie });
+      assert.equal(options.body.methods.stars.available, false);
+      assert.equal(options.body.methods.stars.username, null);
+      let response = await requestWithdraw({ method: 'stars', stars: 100 });
+      assert.equal(response.status, 409);
+      assert.equal(response.body.details?.find((detail) => detail.path === 'code')?.message, 'username_required');
+
+      await Storage.db.user.update({ telegram_username: 'stas_player' }, { where: { id: userId } });
+      options = await http.request('/transactions/withdraw/options', { cookie: player.sessionCookie });
+      assert.deepEqual(
+        [options.body.methods.stars.available, options.body.methods.stars.username, options.body.methods.stars.min, options.body.methods.stars.usd_per_star],
+        [true, 'stas_player', 50, 0.018]
+      );
+
+      // Below Fragment's minimum: refused.
+      assert.equal((await requestWithdraw({ method: 'stars', stars: 49 })).status, 400);
+
+      // 100 Stars at 0.018 $ = 1.80 off the balance.
+      const before = Number((await Storage.db.user.findByPk(userId)).balance);
+      response = await requestWithdraw({ method: 'stars', stars: 100 });
+      assert.equal(response.status, 200);
+      const id = response.body.transaction.id;
+      let user = await Storage.db.user.findByPk(userId);
+      assert.equal(Math.round((before - Number(user.balance)) * 100) / 100, 1.8);
+
+      // Refused before payment: back to pending, nothing bought.
+      payOutcome = 'refused';
+      assert.equal((await approve(id)).status, 409);
+      let request = await Storage.db.transaction.findByPk(id);
+      assert.equal(request.reason_data.status, 'pending');
+
+      // Paid: the Stars go to the player's current @username.
+      await Storage.db.user.update({ telegram_username: 'stas_new' }, { where: { id: userId } });
+      payOutcome = 'success';
+      assert.equal((await approve(id)).status, 200);
+      request = await Storage.db.transaction.findByPk(id);
+      assert.equal(request.reason_data.status, 'completed');
+      assert.deepEqual([request.reason_data.payout_currency, request.reason_data.payout_stars, request.reason_data.payout_username], ['STARS', 100, 'stas_new']);
+      assert.deepEqual(bought.at(-1), { stars: 100, recipient: 'stas_new' });
+
+      // An unclear payment is never paid again.
+      const second = (await requestWithdraw({ method: 'stars', stars: 50 })).body.transaction.id;
+      payOutcome = 'unclear';
+      const unclear = await approve(second);
+      assert.equal(unclear.status, 409);
+      request = await Storage.db.transaction.findByPk(second);
+      assert.equal(request.reason_data.status, 'processing');
+      assert.equal(request.reason_data.payout_uncertain, true);
+
+      // The moderators' list shows the Stars and the @username.
+      const list = await http.request('/admin/withdrawals?status=completed', { cookie: admin.sessionCookie });
+      const row = list.body.items.find((item) => item.id === id);
+      assert.deepEqual([row.method, row.stars, row.stars_username], ['stars', 100, 'stas_new']);
+    } finally {
+      Object.assign(ConfigData.withdrawals.stars, saved);
+      Object.assign(StarsTreasury, original);
+    }
+  });
+
   await runTest('withdrawals support Crypto Bot transfers and Telegram gifts', async () => {
     const player = await signUpUser(uniqueEmail('withdraw-methods'));
     const emailOnly = await signUpUser(uniqueEmail('withdraw-no-telegram'));
@@ -953,6 +1044,695 @@ async function main() {
     }
   });
 
+  await runTest('weekly draw: tickets for friends who deposited and bet, roll-over, prize request', async () => {
+    const Raffle = require('../services/Raffle');
+    const GiftMarketService = require('../services/GiftMarket');
+    const startedAt = new Date(Date.now() - 1000);
+    let telegramId = 778000;
+    const withTelegram = async (player) => {
+      telegramId += 1;
+      await Storage.db.user.update({ telegram_id: telegramId }, { where: { id: player.body.id } });
+      return player;
+    };
+    const invite = async (inviter, prefix) => withTelegram(
+      await signUpUser(uniqueEmail(prefix), { referrerId: String(inviter.body.id) })
+    );
+    const deposit = (player, amount) => Transactions.increase(player.body.id, amount, 'deposit', {}, true);
+    const bet = (player, amount) => Transactions.decrease(player.body.id, amount, 'purchase', {}, true);
+
+    const inviter = await withTelegram(await signUpUser(uniqueEmail('raffle-inviter')));
+    const raffle = await Storage.db.raffle.create({
+      draw_at: new Date(Date.now() + 3600_000),
+      tickets_from: startedAt,
+      prize_gift_id: 'market-1',
+      min_tickets: 3,
+      friend_min_wager: 10,
+    });
+    const originalQuote = GiftMarketService.quoteWithdrawal;
+    const created = [raffle.id];
+
+    try {
+      // Counts: deposited and bet 10 (in two bets).
+      const counted = await invite(inviter, 'raffle-ok');
+      await deposit(counted, 20);
+      await bet(counted, 6);
+      await bet(counted, 4);
+      // Do not count: bet 5; bet 10 without a deposit (sign-up bonus only);
+      // bet 10 of which 1 came back; no Telegram account.
+      const small = await invite(inviter, 'raffle-small');
+      await deposit(small, 20);
+      await bet(small, 5);
+      const noDeposit = await invite(inviter, 'raffle-nodeposit');
+      await bet(noDeposit, 10);
+      const refunded = await invite(inviter, 'raffle-refund');
+      await deposit(refunded, 20);
+      await bet(refunded, 10);
+      await Transactions.increase(refunded.body.id, 1, 'return', {}, true);
+      const noTelegram = await signUpUser(uniqueEmail('raffle-notg'), { referrerId: String(inviter.body.id) });
+      await deposit(noTelegram, 20);
+      await bet(noTelegram, 10);
+
+      const overview = await http.request('/promo/raffle', { cookie: inviter.sessionCookie });
+      assert.equal(overview.status, 200);
+      assert.equal(overview.body.my_tickets, 1);
+      assert.equal(overview.body.total_tickets, 1);
+      assert.equal(overview.body.my_pending_friends, 4);
+      assert.equal(overview.body.min_tickets, 3);
+      assert.equal(overview.body.friend_min_wager, 10);
+
+      // One ticket of three needed: no draw, the round moves on.
+      await raffle.update({ draw_at: new Date() });
+      await Raffle.draw(raffle.id);
+      await raffle.reload();
+      assert.equal(raffle.status, 'rolled_over');
+      assert.equal(raffle.total_tickets, 1);
+      const next = await Raffle.current();
+      created.push(next.id);
+      assert.equal(next.status, 'open');
+      assert.equal(next.min_tickets, 20);
+      await next.update({ min_tickets: 3 });
+      assert.equal(new Date(next.tickets_from).getTime(), startedAt.getTime());
+      assert.ok(new Date(next.draw_at) > new Date());
+
+      // Two more tickets from another inviter: the draw takes place.
+      const second = await withTelegram(await signUpUser(uniqueEmail('raffle-inviter2')));
+      for (const prefix of ['raffle-b1', 'raffle-b2']) {
+        const friend = await invite(second, prefix);
+        await deposit(friend, 15);
+        await bet(friend, 12);
+      }
+
+      GiftMarketService.quoteWithdrawal = async (giftId) => ({
+        giftId: '1', title: 'Test Prize', model: null, modelDocumentId: null,
+        floorStars: 1000, maxStars: 1050, price: 16.5, requested: giftId,
+      });
+      const balancesBefore = {
+        [inviter.body.id]: (await Transactions.getBalanceState(inviter.body.id)).balance,
+        [second.body.id]: (await Transactions.getBalanceState(second.body.id)).balance,
+      };
+
+      await next.update({ draw_at: new Date() });
+      await Raffle.draw(next.id);
+      await next.reload();
+      assert.equal(next.status, 'drawn', JSON.stringify({ status: next.status, total: next.total_tickets }));
+      assert.equal(next.total_tickets, 3);
+      assert.ok([inviter.body.id, second.body.id].includes(next.winner_user_id));
+      assert.equal(next.winner_tickets, next.winner_user_id === inviter.body.id ? 1 : 2);
+
+      // The prize waits for a moderator as a gift withdrawal; the winner's
+      // balance does not change, and a rejection returns nothing.
+      const request = await Storage.db.transaction.findByPk(next.prize_request_id);
+      assert.equal(request.reason, 'withdraw');
+      assert.equal(request.amount, 16.5);
+      assert.equal(request.reason_data.prize, true);
+      assert.equal(request.reason_data.raffle_id, next.id);
+      assert.equal(request.reason_data.gift_source, 'market');
+      assert.equal((await Transactions.getBalanceState(next.winner_user_id)).balance, balancesBefore[next.winner_user_id]);
+
+      const rejected = await Transactions.reject(request.id, 1);
+      assert.equal(rejected.refund, null);
+      assert.equal((await Transactions.getBalanceState(next.winner_user_id)).balance, balancesBefore[next.winner_user_id]);
+
+      // Drawing again changes nothing; the next round starts from this draw.
+      await Raffle.draw(next.id);
+      const third = await Raffle.current();
+      created.push(third.id);
+      assert.equal(new Date(third.tickets_from).getTime(), new Date(next.draw_at).getTime());
+
+      assert.equal(Raffle.maskName('Kirill'), 'Ki***');
+      assert.equal(
+        Raffle.nextDrawAt(new Date('2026-11-26T12:00:00Z'), 0, 17).toISOString(),
+        '2026-11-29T17:00:00.000Z'
+      );
+      assert.equal(
+        Raffle.nextDrawAt(new Date('2026-11-29T17:00:00Z'), 0, 17).toISOString(),
+        '2026-12-06T17:00:00.000Z'
+      );
+    } finally {
+      GiftMarketService.quoteWithdrawal = originalQuote;
+      await Storage.db.raffle.destroy({ where: { id: created } });
+    }
+  });
+
+  await runTest('bot messages: tickets, reminder, results, prize rejection, language, blocked bot, idle balance', async () => {
+    const Raffle = require('../services/Raffle');
+    const Notifier = require('../services/Notifier');
+    const GiftMarketService = require('../services/GiftMarket');
+    // Now: players of earlier tests must not bring tickets here.
+    const startedAt = new Date();
+    let telegramId = 779000;
+    const withTelegram = async (player) => {
+      telegramId += 1;
+      await Storage.db.user.update({ telegram_id: telegramId }, { where: { id: player.body.id } });
+      return { ...player, telegramId };
+    };
+    const sent = [];
+    const blocked = new Set();
+    const originalCallBotApi = TelegramPayments.callBotApi.bind(TelegramPayments);
+    const originalQuote = GiftMarketService.quoteWithdrawal;
+    const created = [];
+    const settle = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await Notifier.drain();
+    };
+    const textsFor = (player) => sent.filter((message) => message.chat_id === player.telegramId).map((message) => message.text);
+
+    TelegramPayments.callBotApi = async (method, payload) => {
+      assert.equal(method, 'sendMessage');
+      if (blocked.has(payload.chat_id)) {
+        const error = new Error('Forbidden: bot was blocked by the user');
+        error.response = { error_code: 403 };
+        throw error;
+      }
+      sent.push(payload);
+      return { message_id: sent.length };
+    };
+    Notifier.enabled = true;
+
+    try {
+      const inviter = await withTelegram(await signUpUser(uniqueEmail('notify-inviter')));
+      const raffle = await Storage.db.raffle.create({
+        draw_at: new Date(Date.now() + 3 * 3600_000),
+        tickets_from: startedAt,
+        prize_gift_id: 'market-1',
+        prize_name: 'Test Prize',
+        min_tickets: 1,
+        friend_min_wager: 10,
+      });
+      created.push(raffle.id);
+
+      // A friend reaches the bet: one message, not repeated.
+      const friend = await withTelegram(await signUpUser(uniqueEmail('notify-friend'), { referrerId: String(inviter.body.id) }));
+      await Transactions.increase(friend.body.id, 20, 'deposit', {}, true);
+      await Transactions.decrease(friend.body.id, 10, 'purchase', {}, true);
+      assert.equal(await Raffle.notifyTickets(raffle), 1);
+      assert.equal(await Raffle.notifyTickets(raffle), 0);
+      await settle();
+      assert.equal(textsFor(inviter).length, 1);
+      assert.match(textsFor(inviter)[0], /новый билет.*Test Prize[\s\S]*1 билет/);
+      const message = sent.find((item) => item.chat_id === inviter.telegramId);
+      assert.equal(message.parse_mode, 'HTML');
+
+      // Language from the profile: the next messages are in English.
+      const language = await http.request('/auth/language', { method: 'POST', cookie: inviter.sessionCookie, json: { language: 'en' } });
+      assert.equal(language.status, 200);
+      const wrongLanguage = await http.request('/auth/language', { method: 'POST', cookie: inviter.sessionCookie, json: { language: 'de' } });
+      assert.equal(wrongLanguage.status, 400);
+
+      // Two hours before the draw: one reminder.
+      await raffle.update({ draw_at: new Date(Date.now() + 3600_000) });
+      assert.equal(await Raffle.remindBeforeDraw(raffle), 1);
+      assert.equal(await Raffle.remindBeforeDraw(raffle), 0);
+      await settle();
+      assert.match(textsFor(inviter).at(-1), /drawn in 2 hours\. You have 1 ticket/);
+
+      // The draw: the winner is told once.
+      GiftMarketService.quoteWithdrawal = async () => ({
+        giftId: '1', title: 'Test Prize', model: null, modelDocumentId: null, floorStars: 1000, maxStars: 1050, price: 10,
+      });
+      await raffle.update({ draw_at: new Date() });
+      await Raffle.draw(raffle.id);
+      await Raffle.sendPendingResults();
+      await Raffle.sendPendingResults();
+      await settle();
+      assert.equal(textsFor(inviter).filter((text) => /You won Test Prize/.test(text)).length, 1);
+
+      // The moderator rejects the prize: the player hears about it.
+      await raffle.reload();
+      await Transactions.reject(raffle.prize_request_id, 1);
+      await settle();
+      assert.match(textsFor(inviter).at(-1), /prize <b>Test Prize<\/b> was not given out/);
+
+      // A player who blocked the bot is skipped until they write to it again.
+      blocked.add(inviter.telegramId);
+      await Notifier.send(inviter.body.id, 'balance_reminder', { balance: 5 });
+      await settle();
+      assert.ok((await Storage.db.user.findByPk(inviter.body.id)).bot_blocked_at);
+      const before = sent.length;
+      assert.equal(await Notifier.send(inviter.body.id, 'balance_reminder', { balance: 5 }), false);
+      blocked.delete(inviter.telegramId);
+      await TelegramPayments.handleUpdate({
+        message: { chat: { type: 'private', id: inviter.telegramId }, from: { id: inviter.telegramId, language_code: 'en' }, text: '/start' },
+      });
+      assert.equal((await Storage.db.user.findByPk(inviter.body.id)).bot_blocked_at, null);
+      assert.equal(sent.length, before + 1); // the welcome
+
+      // Money left and no bet for four days: one reminder, in the daytime.
+      const idle = await withTelegram(await signUpUser(uniqueEmail('notify-idle')));
+      await Transactions.decrease(idle.body.id, 1, 'purchase', {}, true);
+      await Storage.db.transaction.update(
+        { createdAt: new Date(Date.now() - 4 * 86_400_000) },
+        { where: { user_id: idle.body.id, reason: 'purchase' }, silent: true }
+      );
+      const noon = new Date();
+      noon.setUTCHours(12, 0, 0, 0);
+      const night = new Date(noon);
+      night.setUTCHours(2);
+      assert.equal(await Notifier.remindIdle(night), 0);
+      assert.ok(await Notifier.remindIdle(noon) >= 1);
+      await settle();
+      assert.match(textsFor(idle).at(-1), /На вашем балансе <b>99 \$<\/b>/);
+      const reminded = textsFor(idle).length;
+      await Notifier.remindIdle(noon);
+      await settle();
+      assert.equal(textsFor(idle).length, reminded);
+    } finally {
+      Notifier.enabled = false;
+      TelegramPayments.callBotApi = originalCallBotApi;
+      GiftMarketService.quoteWithdrawal = originalQuote;
+      await Storage.db.raffle.destroy({ where: { id: created } });
+    }
+  });
+
+  await runTest('analytics: events from the apps, the admin report', async () => {
+    const player = await signUpUser(uniqueEmail('analytics'));
+    const send = (events, cookie = player.sessionCookie) => http.request('/analytics/events', { method: 'POST', cookie, json: { events } });
+
+    // Known events are stored, unknown ones dropped; props are trimmed.
+    const stored = await send([
+      { name: 'app_open', props: { from: 'bot_raffle_ticket', telegram: true, nested: { a: 1 }, long: 'x'.repeat(200) } },
+      { name: 'deposit_open', props: { entry: 'game_bet' } },
+      { name: 'onboarding_finish', source: 'crash', props: { skipped: false, step: 3 } },
+      { name: 'drop_table', props: {} },
+    ]);
+    assert.equal(stored.status, 200);
+    assert.equal(stored.body.stored, 3);
+    const rows = await Storage.db.analyticsEvent.findAll({ where: { user_id: player.body.id }, order: [['id', 'ASC']] });
+    assert.deepEqual(rows.map((row) => row.name), ['app_open', 'deposit_open', 'onboarding_finish']);
+    assert.equal(rows[0].props.nested, undefined);
+    assert.equal(rows[0].props.long.length, 64);
+    assert.equal(rows[2].source, 'crash');
+
+    // Too many in one batch, or not signed in: refused.
+    assert.equal((await send(Array.from({ length: 21 }, () => ({ name: 'tab_view' })))).status, 400);
+    assert.equal((await send([{ name: 'app_open' }], null)).status, 401);
+
+    // A deposit and a bet make it to the report.
+    await Transactions.increase(player.body.id, 25, 'deposit', {}, true);
+    await Transactions.decrease(player.body.id, 5, 'purchase', {}, true);
+    await require('../services/Analytics').track(player.body.id, 'bot_message', { key: 'raffle_ticket', delivered: true }, 'bot');
+
+    const forbidden = await http.request('/admin/analytics', { cookie: player.sessionCookie });
+    assert.equal(forbidden.status, 403);
+
+    const admin = await signInAdmin();
+    const report = await http.request('/admin/analytics?days=7', { cookie: admin.sessionCookie });
+    assert.equal(report.status, 200);
+    const step = (name) => report.body.funnel.find((item) => item.step === name);
+    assert.ok(step('signed_up').users >= 1);
+    assert.ok(step('opened').users >= 1);
+    assert.ok(step('onboarding').users >= 1);
+    assert.ok(step('deposit_opened').users >= 1);
+    assert.ok(step('deposited').users >= 1);
+    assert.ok(step('bet_real').users >= 1);
+    assert.ok(report.body.activity.dau >= 1);
+    assert.equal(report.body.activity.daily.length, 8);
+    assert.ok(report.body.money.totals.deposited >= 25);
+    const bot = report.body.bot.find((row) => row.key === 'raffle_ticket');
+    assert.ok(bot.delivered >= 1);
+    assert.ok(bot.opened >= 1);
+    assert.ok(report.body.events.some((row) => row.name === 'deposit_open'));
+    assert.ok(Array.isArray(report.body.retention.cohorts));
+  });
+
+  await runTest('stars treasury: Fragment API order checked, signed from W5, limits, unclear outcome', async () => {
+    const { Address, Cell, beginCell, loadMessage } = require('@ton/core');
+    const httpClient = http;
+    const ConfigData = require('../services/Config').data;
+    const StarsTreasury = require('../services/StarsTreasury');
+    const TonTreasury = require('../services/TonTreasury');
+    const { buildProof, verifyPayment, bounceableOf } = require('../services/StarsTreasury/fragmentClient');
+
+    const saved = { ton: { ...ConfigData.ton }, stars: { ...ConfigData.starsTreasury } };
+    const originalChain = StarsTreasury.chain;
+    ConfigData.ton.walletVersion = 'v5r1';
+    Object.assign(ConfigData.starsTreasury, { enabled: true, recipient: '@market_account', maxTonPerOrder: 5, maxTonPerDay: 3, maxFeePercent: 4, maxUsdPerStar: 0.018 });
+    // 1 TON = 5 $: 0.00288 TON a Star is about 0.0144 $.
+    const originalTonUsd = StarsTreasury.tonUsd;
+    StarsTreasury.tonUsd = async () => 5;
+
+    const middle = Address.parse('EQCfuJpLLy1REIzp0Bf36QpvdStk86ri7jxXY7QggL_RDIcM');
+    const stranger = Address.parse('EQBvJ_5LjN8id2vK1Dx57xkuA405hjIc6sc4QpBb1JuA7ilD');
+    const payload = beginCell().storeUint(0, 32).storeStringTail('Telegram Stars order').endCell().toBoc().toString('base64');
+    const calls = [];
+    let orders = 0;
+    let payTo = middle;
+    let submitFails = null;
+    let authBody = null;
+    let authWallet = null;
+
+    // The service, as its v3 guide describes it.
+    const fakeFragment = {
+      async request({ method, url, data, headers }) {
+        const path = url.replace('https://api.fragment-api.net', '');
+        calls.push({ method, path, auth: headers.Authorization || null, data });
+        if (path === '/v3/auth/challenge') return { data: { nonce: 'n1', expires_at: 0 } };
+        if (path === '/v3/auth') {
+          authBody = data;
+          // The service names the wallet it worked out from the key.
+          const { wallet: ours } = await TonTreasury.open();
+          return { data: { auth_key: 'k'.repeat(64), wallet: { address: (authWallet || ours.address).toRawString(), wallet_type: data.wallet_type } } };
+        }
+        if (path === '/v3/config') return { data: { network: '-239', middle_wallet: middle.toString(), no_kyc_fee_percent: 3 } };
+        if (path === '/v3/orders' && method === 'post') {
+          orders += 1;
+          const cost = data.amount * 0.0028;
+          return { data: {
+            success: true,
+            order: { id: `o${orders}`, status: 'created', product: 'stars', amount: data.amount, username: data.username, cost, currency: 'TON', valid_until: Math.floor(Date.now() / 1000) + 600 },
+            payment: { valid_until: Math.floor(Date.now() / 1000) + 600, network: '-239', messages: [{ address: payTo.toString(), amount: String(Math.round(cost * 1.03 * 1e9)), payload, role: 'middle' }] },
+          } };
+        }
+        if (path === '/v3/orders/submit') {
+          if (submitFails) {
+            const error = new Error('timeout');
+            if (submitFails.status) error.response = { status: submitFails.status, data: submitFails.body };
+            throw error;
+          }
+          return { data: { success: true, message: 'Payment completed', transaction_hash: 'tx1', orders: [{ id: data.orders[0], status: 'success' }] } };
+        }
+        if (path.startsWith('/v3/orders/')) return { data: { order: { id: path.split('/').pop(), status: 'success' } } };
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    };
+
+    StarsTreasury.client = null;
+    StarsTreasury.fragment().http = fakeFragment;
+    StarsTreasury.chain = { open: async () => ({ seqno: async () => 0, balance: async () => 10 }) };
+
+    try {
+      // The ton_proof signature is the wallet's own.
+      const { wallet, key } = await TonTreasury.open();
+      const proof = buildProof({ address: wallet.address, secretKey: key.secretKey, payload: 'p', timestamp: 1700000000 });
+      assert.equal(Buffer.from(proof.signature, 'base64').length, 64);
+
+      // The bounce flag follows the address form, as in their SDK.
+      assert.equal(bounceableOf(middle.toString({ bounceable: false })), false);
+      assert.equal(bounceableOf(middle.toString({ bounceable: true })), true);
+      assert.equal(bounceableOf(middle.toRawString()), true);
+
+      // A price: checked and kept, nothing paid.
+      const quote = await StarsTreasury.quote(500, 1);
+      assert.equal(quote.status, 'quoted');
+      assert.ok(Math.abs(quote.ton_cost - 1.442) < 0.001);
+      assert.ok(Math.abs(quote.fee_percent - 3) < 0.01);
+      assert.deepEqual(calls.filter((call) => call.path.startsWith('/v3/auth')).map((call) => call.path), ['/v3/auth/challenge', '/v3/auth']);
+      // Signed in as their SDK does: no cookies, an empty last part, the key
+      // in hex, a signature of the treasury key over that payload.
+      assert.equal(authBody.proof.payload, 'fragment-api/v3:n1:');
+      assert.equal(authBody.fragment_cookies, null);
+      assert.equal(authBody.wallet_type, 'v5r1');
+      assert.equal(authBody.public_key, key.publicKey.toString('hex'));
+      assert.equal(authBody.proof.domain, 'api.fragment-api.net');
+      assert.equal(
+        authBody.proof.signature,
+        buildProof({ address: wallet.address, secretKey: key.secretKey, payload: 'fragment-api/v3:n1:', timestamp: authBody.proof.timestamp }).signature
+      );
+      const order = calls.find((call) => call.path === '/v3/orders');
+      assert.equal(order.auth, `Bearer ${'k'.repeat(64)}`);
+      assert.deepEqual({ ...order.data, idempotency_key: undefined }, { product: 'stars', username: 'market_account', amount: 500, kyc: false, show_sender: false, idempotency_key: undefined });
+
+      // Paid: one external message from the W5 treasury, carrying their payload.
+      const paid = await StarsTreasury.pay(quote.id, 1);
+      assert.equal(paid.status, 'success');
+      assert.equal(paid.tx_hash, 'tx1');
+      const submit = calls.find((call) => call.path === '/v3/orders/submit');
+      const message = loadMessage(Cell.fromBase64(submit.data.boc).beginParse());
+      assert.equal(message.info.type, 'external-in');
+      assert.ok(message.info.dest.equals(wallet.address));
+      assert.ok(message.init, 'a new wallet is deployed by its first message');
+      // Even at seqno 0 the message carries a real deadline, before the
+      // payment request's (the library would write 0xFFFFFFFF there).
+      const signed = message.body.beginParse();
+      signed.loadUint(32); // auth_signed_external
+      signed.loadUint(32); // wallet id
+      const signedUntil = signed.loadUint(32);
+      assert.ok(signedUntil < 0xffffffff, 'a deadline, not "valid forever"');
+      assert.ok(signedUntil <= Math.floor(new Date(quote.valid_until).getTime() / 1000) - 5, 'not past the payment request');
+      assert.ok(signedUntil > Math.floor(Date.now() / 1000));
+      assert.equal(signed.loadUint(32), 0, 'seqno');
+
+      // Not twice.
+      await assert.rejects(StarsTreasury.pay(quote.id, 1), /success/);
+
+      // Over the day's limit (3 TON, 1.44 spent): refused before signing.
+      const second = await StarsTreasury.quote(600, 1);
+      await assert.rejects(StarsTreasury.pay(second.id, 1), /daily limit/);
+      assert.equal(calls.filter((call) => call.path === '/v3/orders/submit').length, 1);
+
+      // An unknown address in the payment request: refused at the price.
+      payTo = stranger;
+      await assert.rejects(StarsTreasury.quote(100, 1), /unknown address/);
+      payTo = middle;
+
+      // Too dear per Star (or a fee above the limit): refused.
+      assert.throws(() => verifyPayment({
+        order: { product: 'stars', amount: 100, username: 'market_account', cost: 0.5, valid_until: Math.floor(Date.now() / 1000) + 60 },
+        payment: { network: '-239', messages: [{ address: middle.toString(), amount: String(0.6e9), role: 'middle' }] },
+        config: { middle_wallet: middle.toString() },
+        request: { username: 'market_account', amount: 100 },
+        limits: { maxTonPerOrder: 5, maxFeePercent: 4, maxUsdPerStar: 0.018, tonUsd: 5 },
+      }), /fee of 20\.00%|per Star/);
+
+      // No TON price: no payment.
+      StarsTreasury.tonUsd = async () => null;
+      await assert.rejects(StarsTreasury.quote(100, 1), /no TON price/);
+      // Too dear in dollars (0.00288 TON a Star at 10 $ is about 0.029 $).
+      StarsTreasury.tonUsd = async () => 10;
+      await assert.rejects(StarsTreasury.quote(100, 1), /per Star is above 0\.018/);
+      StarsTreasury.tonUsd = async () => 5;
+
+      // No answer after sending: "unknown", never paid again; the service
+      // then reports it done.
+      ConfigData.starsTreasury.maxTonPerDay = 10;
+      const third = await StarsTreasury.quote(200, 1);
+      submitFails = { status: null };
+      await assert.rejects(StarsTreasury.pay(third.id, 1), /may have been sent/);
+      let row = await Storage.db.starsTopup.findByPk(third.id);
+      assert.equal(row.status, 'unknown');
+      submitFails = null;
+      await assert.rejects(StarsTreasury.pay(third.id, 1), /unknown/);
+      const refreshed = await StarsTreasury.refresh(third.id);
+      assert.equal(refreshed.status, 'success');
+
+      // Refused by the service with nothing sent: "failed".
+      const fourth = await StarsTreasury.quote(100, 1);
+      submitFails = { status: 400, body: { success: false, error_code: 'INSUFFICIENT_BALANCE', message: 'Not enough TON' } };
+      await assert.rejects(StarsTreasury.pay(fourth.id, 1), /Not enough TON/);
+      row = await Storage.db.starsTopup.findByPk(fourth.id);
+      assert.equal(row.status, 'failed');
+      submitFails = null;
+
+      // The service signs in some other wallet: no orders at all.
+      authWallet = stranger;
+      StarsTreasury.client = null;
+      StarsTreasury.fragment().http = fakeFragment;
+      await Storage.db.appState.destroy({ where: { key: 'fragment_api.auth' } });
+      await assert.rejects(StarsTreasury.quote(100, 1), /another wallet/);
+      authWallet = null;
+
+      // A v3r2 treasury cannot buy; v4 (TON Space) signs in as "v4r2".
+      ConfigData.ton.walletVersion = 'v3r2';
+      await assert.rejects(StarsTreasury.quote(100, 1), /not a v4 or W5 wallet/);
+      const { walletTypeOf } = require('../services/StarsTreasury/fragmentClient');
+      assert.deepEqual([walletTypeOf('v4'), walletTypeOf('v5r1'), walletTypeOf('v3r2')], ['v4r2', 'v5r1', null]);
+
+      // Admins only.
+      const player = await signUpUser(uniqueEmail('stars-treasury'));
+      const denied = await httpClient.request('/admin/stars', { cookie: player.sessionCookie });
+      assert.equal(denied.status, 403);
+    } finally {
+      Object.assign(ConfigData.ton, saved.ton);
+      Object.assign(ConfigData.starsTreasury, saved.stars);
+      StarsTreasury.chain = originalChain;
+      StarsTreasury.tonUsd = originalTonUsd;
+      StarsTreasury.client = null;
+      await Storage.db.starsTopup.destroy({ where: {} });
+      await Storage.db.appState.destroy({ where: { key: 'fragment_api.auth' } });
+    }
+  });
+
+  await runTest('stars treasury: Fragment Stars API via a separate payment wallet, USDT, sweep back', async () => {
+    const { Address } = require('@ton/core');
+    const { mnemonicNew } = require('@ton/crypto');
+    const ConfigData = require('../services/Config').data;
+    const StarsTreasury = require('../services/StarsTreasury');
+    const TonTreasury = require('../services/TonTreasury');
+    const { seedOf } = require('../services/StarsTreasury/starsApiClient');
+
+    const saved = { ton: { ...ConfigData.ton }, stars: { ...ConfigData.starsTreasury }, api: { ...ConfigData.starsTreasury.starsApi } };
+    const payerWords = (await mnemonicNew()).join(' ');
+    ConfigData.ton.walletVersion = 'v5r1';
+    ConfigData.ton.usdtMaster = 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs';
+    Object.assign(ConfigData.starsTreasury, { enabled: true, recipient: '@market_account', provider: 'fragment-stars-api', maxTonPerOrder: 20, maxTonPerDay: 60, maxFeePercent: 4, maxUsdPerStar: 0.018 });
+    ConfigData.starsTreasury.starsApi = { ...saved.api, paymentMethod: 'usdt_ton', walletMnemonic: payerWords, walletVersion: 'v5r1', gramFloat: 1.2, bufferPercent: 1 };
+
+    const { wallet: treasuryWallet } = await TonTreasury.open();
+    const { wallet: payerWallet } = await TonTreasury.fromMnemonic(payerWords, 'v5r1');
+    const treasury = treasuryWallet.address.toRawString();
+    const payer = payerWallet.address.toRawString();
+    const raw = (address) => Address.parse(address).toRawString();
+
+    // The chain: balances, and transfers between our two wallets.
+    const balances = new Map([[treasury, { gram: 1, usdt: 10 }], [payer, { gram: 0, usdt: 0 }]]);
+    const sends = [];
+    StarsTreasury.wallets = {
+      treasury: () => TonTreasury.open(),
+      payer: () => TonTreasury.fromMnemonic(payerWords, 'v5r1'),
+      async balances(address) {
+        return { ...(balances.get(raw(address)) || { gram: 0, usdt: 0 }) };
+      },
+      async send(from, transfers) {
+        sends.push({ from, transfers });
+        const source = balances.get(from === 'treasury' ? treasury : payer);
+        for (const transfer of transfers) {
+          const target = balances.get(raw(transfer.to));
+          const asset = transfer.asset === 'USDT' ? 'usdt' : 'gram';
+          source[asset] -= transfer.amount;
+          target[asset] += transfer.amount;
+        }
+        return { seqno: 1 };
+      },
+    };
+
+    // The service.
+    let usdtPerStar = 0.015;
+    let buyFails = null;
+    let queueStatus = 'completed';
+    const calls = [];
+    StarsTreasury.starsApiClient = null;
+    StarsTreasury.resolvedPayer = null;
+    const fake = {
+      async request({ method, url, data }) {
+        const path = url.replace('https://api.fragment-api.space', '');
+        calls.push({ method, path, data });
+        if (path === '/api/v1/prices') {
+          return { status: 200, data: { success: true, stars: { price_per_star_ton: '0.015628', price_per_star_usdt_ton: String(usdtPerStar) }, commission_rate_no_kyc: 0.25, cache_expires_at: new Date(Date.now() + 60_000).toISOString() } };
+        }
+        if (path === '/api/v1/wallet/resolve') return { status: 200, data: { success: true, data: { wallet_address: data.wallet_address } } };
+        if (path === '/api/v1/stars/buy') {
+          if (buyFails) {
+            const error = new Error('request failed');
+            if (buyFails.status) error.response = { status: buyFails.status, data: { success: false, error: { code: buyFails.status, error_code: buyFails.code, message: buyFails.message } }, headers: {} };
+            throw error;
+          }
+          // The service pays from the payment wallet: the Stars in USDT,
+          // its fee in GRAM.
+          const wallet = balances.get(payer);
+          wallet.usdt -= data.amount * usdtPerStar;
+          wallet.gram -= data.amount * 0.015628 * 0.0025;
+          return { status: 202, data: { success: true, data: { request_id: `r${calls.length}`, mode: 'no_kyc', commission_rate: 0.0025 } } };
+        }
+        if (path.startsWith('/api/v1/queue/')) return { status: 200, data: { success: true, data: { status: queueStatus, result: { transaction_hash: 'tx-stars' } } } };
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    };
+    const originalLater = StarsTreasury.later;
+    const later = [];
+    StarsTreasury.later = (task) => later.push(task);
+    Object.assign(StarsTreasury, { pollMs: 1, fundingWaitMs: 50, purchaseWaitMs: 50 });
+    const useFake = () => {
+      StarsTreasury.starsApiClient = null;
+      require('../services/StarsTreasury/starsApiFlow').client(StarsTreasury).http = fake;
+    };
+    useFake();
+
+    try {
+      // The treasury's own words are never accepted as the payment wallet.
+      ConfigData.starsTreasury.starsApi.walletMnemonic = ConfigData.ton.mnemonic;
+      await assert.rejects(StarsTreasury.quote(466, 1), /own words/);
+      ConfigData.starsTreasury.starsApi.walletMnemonic = payerWords;
+
+      // A price: 466 Stars = 6.99 USDT, the fee about 0.018 GRAM.
+      const quote = await StarsTreasury.quote(466, 1);
+      assert.equal(quote.status, 'quoted');
+      assert.equal(quote.provider, 'fragment-stars-api');
+      assert.equal(quote.usdt_cost, 6.99);
+      assert.ok(Math.abs(quote.ton_cost - 466 * 0.015628 * 1.0025) < 1e-6);
+
+      // Too little GRAM in the treasury for the top-up: nothing moves.
+      await assert.rejects(StarsTreasury.pay(quote.id, 1), /treasury has 1\.0000 GRAM/);
+      assert.equal(sends.length, 0);
+      assert.equal((await Storage.db.starsTopup.findByPk(quote.id)).status, 'failed');
+
+      // Paid: the treasury tops the payment wallet up (price + 1% in USDT,
+      // the GRAM float plus the fee), the service is given that wallet's
+      // seed, never the treasury's.
+      balances.get(treasury).gram = 3;
+      const second = await StarsTreasury.quote(466, 1);
+      const paid = await StarsTreasury.pay(second.id, 1);
+      assert.equal(paid.status, 'success');
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0].from, 'treasury');
+      assert.deepEqual(sends[0].transfers.map((t) => [t.asset, raw(t.to)]), [['USDT', payer], ['GRAM', payer]]);
+      assert.ok(Math.abs(sends[0].transfers[0].amount - 7.0599) < 1e-9, 'the price plus 1%');
+      assert.ok(Math.abs(sends[0].transfers[1].amount - (1.2 + 466 * 0.015628 * 0.0025)) < 1e-6);
+      const buy = calls.find((call) => call.path === '/api/v1/stars/buy');
+      assert.equal(buy.data.seed, seedOf(payerWords));
+      assert.notEqual(buy.data.seed, seedOf(ConfigData.ton.mnemonic));
+      assert.equal(raw(buy.data.wallet_address), payer);
+      assert.deepEqual([buy.data.username, buy.data.amount, buy.data.payment_method], ['@market_account', 466, 'usdt_ton']);
+      assert.equal(calls.filter((call) => call.path === '/api/v1/wallet/resolve').length, 1);
+
+      // A minute later the rest of the USDT goes back; the GRAM float stays.
+      for (const task of later.splice(0)) await task();
+      const sweepBack = sends[1];
+      assert.equal(sweepBack.from, 'payer');
+      assert.deepEqual(sweepBack.transfers.map((t) => [t.asset, raw(t.to)]), [['USDT', treasury]]);
+      assert.ok(balances.get(payer).usdt < 0.01);
+      assert.ok(balances.get(payer).gram >= 1.19);
+
+      // The price rose by more than 1% since the quote: refused, nothing sent.
+      const third = await StarsTreasury.quote(100, 1);
+      usdtPerStar = 0.0152;
+      await assert.rejects(StarsTreasury.pay(third.id, 1), /price rose/);
+      assert.equal(sends.length, 2);
+      usdtPerStar = 0.015;
+
+      // No answer to the purchase: "unknown", never paid again; the queue
+      // then says it was done.
+      const fourth = await StarsTreasury.quote(100, 1);
+      buyFails = { status: null };
+      await assert.rejects(StarsTreasury.pay(fourth.id, 1), /may have been made/);
+      assert.equal((await Storage.db.starsTopup.findByPk(fourth.id)).status, 'unknown');
+      buyFails = null;
+      await assert.rejects(StarsTreasury.pay(fourth.id, 1), /unknown/);
+
+      // Refused by the service before anything was signed: "failed".
+      const fifth = await StarsTreasury.quote(100, 1);
+      buyFails = { status: 400, code: 'INSUFFICIENT_BALANCE', message: 'Not enough USDT' };
+      await assert.rejects(StarsTreasury.pay(fifth.id, 1), /Not enough USDT/);
+      assert.equal((await Storage.db.starsTopup.findByPk(fifth.id)).status, 'failed');
+      buyFails = null;
+
+      // Still in their queue after our wait: "unknown" until it ends.
+      const sixth = await StarsTreasury.quote(100, 1);
+      queueStatus = 'processing';
+      await assert.rejects(StarsTreasury.pay(sixth.id, 1), /still in the service's queue/);
+      queueStatus = 'completed';
+      assert.equal((await StarsTreasury.refresh(sixth.id)).status, 'success');
+
+      // The admin page: the treasury's USDT and the payment wallet.
+      const status = await StarsTreasury.status();
+      assert.equal(status.provider, 'fragment-stars-api');
+      assert.equal(status.blocker, null);
+      assert.equal(raw(status.payer.address), payer);
+      assert.ok(status.wallet.balance_usdt > 0);
+    } finally {
+      Object.assign(ConfigData.ton, saved.ton);
+      Object.assign(ConfigData.starsTreasury, saved.stars);
+      ConfigData.starsTreasury.starsApi = saved.api;
+      StarsTreasury.wallets = null;
+      StarsTreasury.starsApiClient = null;
+      StarsTreasury.resolvedPayer = null;
+      StarsTreasury.later = originalLater;
+      delete StarsTreasury.pollMs;
+      delete StarsTreasury.fundingWaitMs;
+      delete StarsTreasury.purchaseWaitMs;
+      await Storage.db.starsTopup.destroy({ where: {} });
+    }
+  });
+
   await runTest('profile loads for an account without a role', async () => {
     // Telegram sign-in used to create accounts without a role; the profile
     // endpoint then answered 500 and the app signed the user out.
@@ -1109,6 +1889,42 @@ async function main() {
     }
   });
 
+  await runTest('Crypto Bot invoices convert the payment into TON on the app balance', async () => {
+    const ConfigData = require('../services/Config').data;
+    const saved = { ...ConfigData.cryptoBot };
+    const originalCallApi = CryptoBotPayments.callApi.bind(CryptoBotPayments);
+    const originalQuote = Pricing.getCryptoQuote.bind(Pricing);
+    const sent = [];
+    const player = await signUpUser(uniqueEmail('swap-user'));
+
+    ConfigData.cryptoBot.token = ConfigData.cryptoBot.token || 'test-token';
+    ConfigData.cryptoBot.swapTo = 'TON';
+    Pricing.getCryptoQuote = async (balanceAmount) => ({
+      balanceAmount: Number(balanceAmount),
+      methods: { cryptobot: { USDT: { amount: Number(balanceAmount) }, TON: { amount: Number(balanceAmount) / 0.96 }, TRX: { amount: Number(balanceAmount) / 0.3 } } },
+    });
+    CryptoBotPayments.callApi = async (method, params) => {
+      assert.equal(method, 'createInvoice');
+      sent.push(params);
+      return { invoice_id: 9000 + sent.length, pay_url: 'https://t.me/CryptoBot?start=test' };
+    };
+
+    try {
+      await CryptoBotPayments.createDepositInvoice(player.body.id, 8, 'USDT');
+      await CryptoBotPayments.createDepositInvoice(player.body.id, 8, 'TON');
+      ConfigData.cryptoBot.swapTo = '';
+      await CryptoBotPayments.createDepositInvoice(player.body.id, 8, 'USDT');
+
+      assert.equal(sent[0].swap_to, 'TON', 'USDT is converted into TON');
+      assert.equal(sent[1].swap_to, undefined, 'TON stays TON');
+      assert.equal(sent[2].swap_to, undefined, 'switched off');
+    } finally {
+      Object.assign(ConfigData.cryptoBot, saved);
+      CryptoBotPayments.callApi = originalCallApi;
+      Pricing.getCryptoQuote = originalQuote;
+    }
+  });
+
   await runTest('deposit flow creates a Crypto Bot invoice', async () => {
     const cryptoUser = await signUpUser(uniqueEmail('crypto-user'));
 
@@ -1253,6 +2069,297 @@ async function main() {
       from: { id: 777002 },
       successful_payment: { ...message.successful_payment, invoice_payload: 'garbage' }
     });
+
+    // Amounts in cents: quoted to the cent, credited to the cent; finer ones
+    // never make it into a payload.
+    assert.equal(Pricing.getStarsQuote(8.25).balanceAmount, 8.25);
+    assert.equal(Pricing.getStarsQuote(0.29).balanceAmount, 1);
+    assert.equal(Pricing.getStarsQuote(12.294).balanceAmount, 12.29);
+    const cents = Pricing.getStarsQuote(8.29);
+    await TelegramPayments.handleSuccessfulPayment({
+      from: { id: 777002 },
+      successful_payment: {
+        ...message.successful_payment,
+        total_amount: cents.amount,
+        invoice_payload: `topup:${userId}:8.29:${cents.amount}:${Date.now()}`,
+        telegram_payment_charge_id: `charge-cents-${Date.now()}`,
+      }
+    });
+    assert.equal((await Transactions.getBalanceState(userId)).balance, 128.29);
+    await TelegramPayments.handleSuccessfulPayment({
+      from: { id: 777002 },
+      successful_payment: {
+        ...message.successful_payment,
+        invoice_payload: `topup:${userId}:8.295:1334:${Date.now()}`,
+        telegram_payment_charge_id: `charge-fine-${Date.now()}`,
+      }
+    });
+    assert.equal((await Transactions.getBalanceState(userId)).balance, 128.29);
+  });
+
+  await runTest('Stars deposits wait before withdrawal and a refund takes them back', async () => {
+    const DepositsConfig = require('../services/Config').data.deposits;
+    const savedDays = DepositsConfig.starsHoldDays;
+    DepositsConfig.starsHoldDays = 21;
+    const player = await signUpUser(uniqueEmail('stars-hold'));
+    const userId = player.body.id;
+    await Storage.db.user.update({ telegram_id: 777095 }, { where: { id: userId } });
+    const startBalance = (await Transactions.getBalanceState(userId)).balance;
+    const chargeId = `charge-hold-${Date.now()}`;
+    const quote = Pricing.getStarsQuote(20);
+
+    try {
+      await TelegramPayments.handleSuccessfulPayment({
+        from: { id: 777095 },
+        successful_payment: { currency: 'XTR', total_amount: quote.amount, invoice_payload: `topup:${userId}:20:${quote.amount}:${Date.now()}`, telegram_payment_charge_id: chargeId },
+      });
+      assert.equal((await Transactions.getBalanceState(userId)).balance, startBalance + 20);
+
+      // The 20 from Stars are held; the rest of the balance is not.
+      const options = await http.request('/transactions/withdraw/options', { cookie: player.sessionCookie });
+      assert.equal(options.body.stars_hold.amount, 20);
+      const until = new Date(options.body.stars_hold.until).getTime();
+      assert.ok(Math.abs(until - (Date.now() + 21 * 86_400_000)) < 60_000);
+
+      const withdraw = (value) => http.request('/transactions/withdraw', { method: 'POST', cookie: player.sessionCookie, json: { method: 'cryptobot', value } });
+      const tooMuch = await withdraw(startBalance + 1);
+      assert.equal(tooMuch.status, 409);
+      assert.equal(tooMuch.body.details?.find((detail) => detail.path === 'code')?.message, 'stars_hold');
+      const allowed = await withdraw(startBalance);
+      assert.equal(allowed.status, 200);
+
+      // Refunded by the store: the 20 are taken back (below zero if spent),
+      // once, and no longer held.
+      const refund = { from: { id: 777095 }, chat: { id: 777095 }, refunded_payment: { currency: 'XTR', total_amount: quote.amount, invoice_payload: 'x', telegram_payment_charge_id: chargeId } };
+      await TelegramPayments.handleUpdate({ message: refund });
+      await TelegramPayments.handleUpdate({ message: refund });
+      assert.equal((await Transactions.getBalanceState(userId)).balance, 0);
+      assert.equal((await Transactions.getStarsHold(userId)).amount, 0);
+      const refunds = await Storage.db.transaction.count({ where: { user_id: userId, reason: 'deposit_refund' } });
+      assert.equal(refunds, 1);
+
+      // Older than the hold: free to withdraw.
+      DepositsConfig.starsHoldDays = 0;
+      assert.equal((await Transactions.getStarsHold(userId)).amount, 0);
+    } finally {
+      DepositsConfig.starsHoldDays = savedDays;
+    }
+  });
+
+  await runTest('USDT straight to the player\'s own BSC address: address, minimum, credited once', async () => {
+    const ChainDeposits = require('../services/ChainDeposits');
+    const ConfigData = require('../services/Config').data;
+    const saved = { ...ConfigData.chainDeposits, bsc: { ...ConfigData.chainDeposits.bsc } };
+    const player = await signUpUser(uniqueEmail('chain-deposit'));
+    const userId = player.body.id;
+    const start = (await Transactions.getBalanceState(userId)).balance;
+
+    // The network: a fixed head and the transfers we put in.
+    let transfers = [];
+    const scanned = [];
+    const fakeNetwork = {
+      configured: () => true,
+      addressAt: (index) => `0x${String(index).padStart(40, 'a')}`,
+      head: async () => 1000,
+      transfers: async (from, to, addresses) => {
+        scanned.push({ from, to, addresses });
+        return transfers.filter((t) => t.block >= from && t.block <= to && addresses.includes(t.to));
+      },
+    };
+    const request = (json) => http.request('/transactions/deposit/chain/address', { method: 'POST', cookie: player.sessionCookie, json });
+
+    try {
+      // Off: not offered.
+      ConfigData.chainDeposits.enabled = false;
+      assert.equal((await request({ network: 'bsc' })).status, 409);
+
+      Object.assign(ConfigData.chainDeposits, { enabled: true, minUsdt: 1 });
+      Object.assign(ConfigData.chainDeposits.bsc, { enabled: true, confirmations: 15, blockRange: 1000, startBlock: 900, xpub: 'x' });
+      ChainDeposits.networks.bsc = fakeNetwork;
+      await Storage.db.appState.destroy({ where: { key: 'chain_deposits.bsc.cursor' } });
+
+      const options = await http.request('/transactions/deposit/chain', { cookie: player.sessionCookie });
+      assert.equal(options.body.networks.find((n) => n.network === 'bsc').available, true);
+
+      // One permanent address per player.
+      const first = await request({ network: 'bsc' });
+      const second = await request({ network: 'bsc' });
+      assert.equal(first.status, 200);
+      assert.equal(first.body.address, fakeNetwork.addressAt(userId));
+      assert.equal(second.body.address, first.body.address);
+      assert.equal((await request({ network: 'eth' })).status, 400);
+      const address = first.body.address;
+
+      // Below the minimum: kept, not credited.
+      transfers = [{ txHash: '0xaaa', logIndex: 1, to: address, amount: 0.4, block: 950 }];
+      let step = await ChainDeposits.scan('bsc');
+      assert.deepEqual([step.from, step.to], [900, 985]); // up to head - confirmations
+      assert.equal((await Transactions.getBalanceState(userId)).balance, start);
+      assert.equal(await Storage.db.chainDeposit.count({ where: { user_id: userId, status: 'pending' } }), 1);
+
+      // Not yet confirmed: not seen until the head moves on.
+      transfers.push({ txHash: '0xbbb', logIndex: 0, to: address, amount: 0.7, block: 990 });
+      step = await ChainDeposits.scan('bsc');
+      assert.equal(step.found, 0);
+      fakeNetwork.head = async () => 1010;
+      await ChainDeposits.scan('bsc');
+      // Together they pass the minimum: 1.10 credited at once.
+      assert.equal((await Transactions.getBalanceState(userId)).balance, Math.round((start + 1.1) * 100) / 100);
+      const entry = await Storage.db.transaction.findOne({ where: { user_id: userId, reason: 'deposit_chain' } });
+      assert.equal(Number(entry.amount), 1.1);
+      assert.equal(entry.reason_data.network, 'bsc');
+      assert.equal(entry.reason_data.tx_hashes.length, 2);
+
+      // The same payment again (a rescan): nothing more.
+      await Storage.db.appState.destroy({ where: { key: 'chain_deposits.bsc.cursor' } });
+      await ChainDeposits.scan('bsc');
+      assert.equal((await Transactions.getBalanceState(userId)).balance, Math.round((start + 1.1) * 100) / 100);
+      assert.equal(await Storage.db.transaction.count({ where: { user_id: userId, reason: 'deposit_chain' } }), 1);
+    } finally {
+      Object.assign(ConfigData.chainDeposits, saved);
+      ConfigData.chainDeposits.bsc = saved.bsc;
+      delete ChainDeposits.networks.bsc;
+      await Storage.db.appState.destroy({ where: { key: 'chain_deposits.bsc.cursor' } });
+    }
+  });
+
+  await runTest('USDT on TRON through CCPayment: signed calls, webhook read back, risky kept aside, poller', async () => {
+    const ChainDeposits = require('../services/ChainDeposits');
+    const { CCPaymentClient, signOf } = require('../services/ChainDeposits/ccpayment');
+    const ConfigData = require('../services/Config').data;
+    const saved = { ...ConfigData.chainDeposits, tron: { ...ConfigData.chainDeposits.tron }, ccpayment: { ...ConfigData.chainDeposits.ccpayment } };
+    const player = await signUpUser(uniqueEmail('ccpayment'));
+    const userId = player.body.id;
+    const reference = `user-${userId}`;
+    const start = (await Transactions.getBalanceState(userId)).balance;
+    const balance = async () => (await Transactions.getBalanceState(userId)).balance;
+
+    // CCPayment, as its v2 API describes it.
+    const records = new Map();
+    let listed = [];
+    const calls = [];
+    const fake = {
+      async request({ url, data, headers }) {
+        const method = url.split('/').pop();
+        // Every call is signed: HMAC-SHA256(secret, appId + timestamp + body).
+        assert.equal(headers.Appid, 'app-1');
+        assert.equal(headers.Sign, signOf({ appId: 'app-1', appSecret: 'secret-1', timestamp: headers.Timestamp, body: data }));
+        const body = JSON.parse(data);
+        calls.push({ method, body });
+        const ok = (payload) => ({ data: { code: 10000, msg: 'success', data: payload } });
+        if (method === 'getCoinList') return ok({ coins: [{ coinId: 1280, symbol: 'USDT', networks: { TRX: { minimumDepositAmount: '2', canDeposit: true }, BSC: { minimumDepositAmount: '0.5' } } }] });
+        if (method === 'getOrCreateAppDepositAddress') return ok({ address: `T${body.referenceId}`, memo: '' });
+        if (method === 'getAppDepositRecord') return ok({ record: records.get(body.recordId) || null });
+        if (method === 'getAppDepositRecordList') return ok({ records: listed, nextId: '' });
+        if (method === 'addressUnbinding') return ok({});
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const recordOf = (recordId, amount, extra = {}) => ({
+      recordId, referenceId: reference, coinId: 1280, coinSymbol: 'USDT', chain: 'TRX', toAddress: `T${reference}`, amount: String(amount), status: 'Success', isFlaggedAsRisky: false, txId: `tx-${recordId}`, ...extra,
+    });
+    const webhook = (json, appId = 'app-1') => http.request('/webhooks/ccpayment', { method: 'POST', json, headers: { Appid: appId, Timestamp: '1', Sign: 'x' } });
+
+    try {
+      Object.assign(ConfigData.chainDeposits, { enabled: true, minUsdt: 1 });
+      Object.assign(ConfigData.chainDeposits.tron, { enabled: true, chain: 'TRX' });
+      Object.assign(ConfigData.chainDeposits.ccpayment, { appId: 'app-1', appSecret: 'secret-1', referencePrefix: 'user-' });
+      ChainDeposits.ccpaymentClient = new CCPaymentClient({ appId: 'app-1', appSecret: 'secret-1', baseUrl: 'https://ccp.test', http: fake });
+      await Storage.db.appState.destroy({ where: { key: 'chain_deposits.tron.ccpayment_since' } });
+
+      // The player's TRON address comes from CCPayment, once; the minimum is
+      // theirs (2) when above ours (1).
+      const address = await http.request('/transactions/deposit/chain/address', { method: 'POST', cookie: player.sessionCookie, json: { network: 'tron' } });
+      assert.equal(address.status, 200);
+      assert.deepEqual([address.body.address, address.body.label, address.body.min_usdt], [`T${reference}`, 'TRC20', 2]);
+      assert.equal(address.body.below_min_lost, true, 'their minimum binds: less is lost');
+      // Ours above theirs: smaller payments wait and add up, nothing is lost.
+      ConfigData.chainDeposits.minUsdt = 3;
+      const higherOurs = await http.request('/transactions/deposit/chain/address', { method: 'POST', cookie: player.sessionCookie, json: { network: 'tron' } });
+      assert.deepEqual([higherOurs.body.min_usdt, higherOurs.body.below_min_lost], [3, false]);
+      ConfigData.chainDeposits.minUsdt = 1;
+      await http.request('/transactions/deposit/chain/address', { method: 'POST', cookie: player.sessionCookie, json: { network: 'tron' } });
+      assert.equal(calls.filter((c) => c.method === 'getOrCreateAppDepositAddress').length, 1);
+      assert.deepEqual(calls.find((c) => c.method === 'getOrCreateAppDepositAddress').body, { referenceId: reference, chain: 'TRX' });
+
+      // A webhook is only a trigger: the payment is read back, then credited.
+      records.set('r1', recordOf('r1', 5));
+      let answer = await webhook({ type: 'DirectDeposit', msg: { recordId: 'r1', referenceId: reference, coinId: 1280, coinSymbol: 'USDT', status: 'Success', isFlaggedAsRisky: false } });
+      assert.deepEqual([answer.status, answer.body], [200, 'Success']);
+      assert.equal(await balance(), Math.round((start + 5) * 100) / 100);
+      // Again (CCPayment retries): nothing more.
+      await webhook({ type: 'DirectDeposit', msg: { recordId: 'r1' } });
+      assert.equal(await balance(), Math.round((start + 5) * 100) / 100);
+
+      // A payment to another installation's address (a developer's machine
+      // on the same CCPayment app, "dev-user-<id>"): not credited here.
+      records.set('r-dev', recordOf('r-dev', 7, { referenceId: `dev-${reference}` }));
+      answer = await webhook({ type: 'DirectDeposit', msg: { recordId: 'r-dev' } });
+      assert.deepEqual([answer.status, answer.body], [200, 'Success']);
+      assert.equal(await balance(), Math.round((start + 5) * 100) / 100);
+
+      // Someone else's app id: refused. A webhook CCPayment does not confirm:
+      // nothing credited.
+      assert.equal((await webhook({ type: 'DirectDeposit', msg: { recordId: 'r1' } }, 'other')).status, 401);
+      records.set('r2', recordOf('r2', 50, { status: 'Processing' }));
+      await webhook({ type: 'DirectDeposit', msg: { recordId: 'r2', status: 'Success' } });
+      await webhook({ type: 'DirectDeposit', msg: { recordId: 'r-forged', status: 'Success' } });
+      assert.equal(await balance(), Math.round((start + 5) * 100) / 100);
+
+      // Flagged as risky: kept aside, not credited.
+      records.set('r3', recordOf('r3', 7, { isFlaggedAsRisky: true }));
+      await webhook({ type: 'DirectDeposit', msg: { recordId: 'r3' } });
+      assert.equal(await balance(), Math.round((start + 5) * 100) / 100);
+      assert.equal((await Storage.db.chainDeposit.findOne({ where: { tx_hash: 'ccpayment:r3' } })).status, 'risky');
+
+      // A lost webhook: the poller finds the payments. 1.5 is below the
+      // minimum and waits; with 1 more they are credited together.
+      listed = [recordOf('r4', 1.5)];
+      await ChainDeposits.pollCCPayment();
+      assert.equal(await balance(), Math.round((start + 5) * 100) / 100);
+      listed = [recordOf('r4', 1.5), recordOf('r5', 1)];
+      await ChainDeposits.pollCCPayment();
+      assert.equal(await balance(), Math.round((start + 7.5) * 100) / 100);
+
+      // A risky address: released and forgotten; the next request gets a new one.
+      await webhook({ chainId: 'TRX', address: `T${reference}`, riskAt: 1700000000 });
+      assert.equal(await Storage.db.depositAddress.count({ where: { user_id: userId, network: 'tron' } }), 0);
+      assert.ok(calls.some((c) => c.method === 'addressUnbinding'));
+    } finally {
+      Object.assign(ConfigData.chainDeposits, saved);
+      ConfigData.chainDeposits.tron = saved.tron;
+      ConfigData.chainDeposits.ccpayment = saved.ccpayment;
+      ChainDeposits.ccpaymentClient = null;
+      await Storage.db.appState.destroy({ where: { key: 'chain_deposits.tron.ccpayment_since' } });
+    }
+  });
+
+  await runTest('Crypto Bot invoices carry Crypto Pay\'s fee on top', async () => {
+    const CryptoConfig = require('../services/Config').data.cryptoBot;
+    const savedFee = CryptoConfig.payerFeePercent;
+    const originalFetch = Pricing.fetchMarketRates.bind(Pricing);
+    Pricing.cache = null;
+    Pricing.lastFailureAt = 0;
+    Pricing.fetchMarketRates = async () => ({ updatedAt: new Date().toISOString(), assets: { TON: { usd: 2 }, USDT: { usd: 1 }, TRX: { usd: 0.25 } } });
+
+    try {
+      CryptoConfig.payerFeePercent = 3;
+      let quote = await Pricing.getQuote(10);
+      // 10 / 0.97 = 10.309..., rounded up: what reaches the app covers 10.
+      assert.equal(quote.methods.cryptobot.USDT.amount, 10.31);
+      assert.equal(quote.cryptobotFeePercent, 3);
+      assert.ok(quote.methods.cryptobot.USDT.amount * 0.97 >= 10);
+      // The TON wallet has no such fee.
+      assert.equal(quote.methods.wallet.amount, 5);
+
+      CryptoConfig.payerFeePercent = 0;
+      quote = await Pricing.getQuote(10);
+      assert.equal(quote.methods.cryptobot.USDT.amount, 10);
+    } finally {
+      CryptoConfig.payerFeePercent = savedFee;
+      Pricing.fetchMarketRates = originalFetch;
+      Pricing.cache = null;
+    }
   });
 
   await runTest('wallet listener credits exact payments once and rejects short or late ones', async () => {
@@ -1830,10 +2937,13 @@ async function main() {
     GiftMarket.client = fake;
 
     try {
-      // An admin accepts a collection; its floor is read from the market.
-      const saved = await adminPost('/admin/gift-market/collections', {
-        gift_id: '111', enabled: true, max_stars: 2000,
-      });
+      // Collections are not edited from the admin page any more.
+      assert.equal((await adminPost('/admin/gift-market/collections', { gift_id: '111', enabled: true })).status, 404);
+
+      // A collection on the market (normally added by the catalog sync);
+      // its floor is read from the market.
+      await GiftMarket.saveCollection({ gift_id: '111', enabled: true, max_stars: 2000 });
+      const saved = await http.request('/admin/gift-market', { cookie: admin.sessionCookie });
       assert.equal(saved.status, 200);
       const snoop = saved.body.collections.find((item) => item.gift_id === '111');
       // One switch: accepted on deposit and given out on withdrawal.
@@ -2192,10 +3302,12 @@ async function main() {
       assert.equal(ru.method, 'sendMessage');
       assert.equal(ru.payload.chat_id, 42);
       assert.match(ru.payload.text, /18/);
+      assert.match(ru.payload.text, /Добро пожаловать в Podarix/);
       assert.match(ru.payload.text, /https:\/\/app\.example\.com\/legal\/terms\.html/);
       assert.match(ru.payload.text, /https:\/\/app\.example\.com\/legal\/privacy\.html/);
       assert.equal(ru.payload.reply_markup.inline_keyboard[0][0].web_app.url, 'https://app.example.com/');
       assert.match(en.payload.text, /For adults 18\+ only/);
+      assert.match(en.payload.text, /Welcome to Podarix/);
 
       // Without an https address there is no button, the warning still goes out.
       sent.length = 0;
@@ -2235,6 +3347,53 @@ async function main() {
 
     const denied = await http.request('/admin/withdrawals', { cookie: player.sessionCookie });
     assert.equal(denied.status, 403);
+  });
+
+  await runTest('an open session picks up a @username set in Telegram later', async () => {
+    const { sign } = require('@tma.js/init-data-node');
+    const Config = require('../services/Config');
+    const tgData = (user) => sign({ user }, Config.data.telegram.secret, new Date());
+    const telegramId = 990777;
+
+    // Signed in without a username.
+    const signedIn = await http.request('/auth/telegram', {
+      method: 'POST', json: { tgData: tgData({ id: telegramId, first_name: 'Late' }) },
+    });
+    assert.equal(signedIn.status, 200);
+    const cookie = extractSessionCookie(signedIn.cookies);
+    const user = () => Storage.db.user.findOne({ where: { telegram_id: telegramId } });
+    assert.equal((await user()).telegram_username, null);
+
+    // The app is opened again with the same session: the profile is refreshed.
+    const refreshed = await http.request('/auth/telegram/profile', {
+      method: 'POST', cookie, json: { tgData: tgData({ id: telegramId, first_name: 'Late', username: 'late_user' }) },
+    });
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.body.updated, true);
+    assert.equal((await user()).telegram_username, 'late_user');
+
+    // Nothing new: nothing written.
+    const again = await http.request('/auth/telegram/profile', {
+      method: 'POST', cookie, json: { tgData: tgData({ id: telegramId, first_name: 'Late', username: 'late_user' }) },
+    });
+    assert.equal(again.body.updated, false);
+
+    // Another Telegram account's data does not touch this one.
+    const other = await http.request('/auth/telegram/profile', {
+      method: 'POST', cookie, json: { tgData: tgData({ id: telegramId + 1, first_name: 'Other', username: 'other_user' }) },
+    });
+    assert.equal(other.body.updated, false);
+    assert.equal((await user()).telegram_username, 'late_user');
+
+    // Forged data and no session are refused.
+    const forged = await http.request('/auth/telegram/profile', {
+      method: 'POST', cookie, json: { tgData: 'user=%7B%22id%22%3A990777%7D&hash=bad' },
+    });
+    assert.equal(forged.status, 401);
+    const anonymous = await http.request('/auth/telegram/profile', {
+      method: 'POST', json: { tgData: tgData({ id: telegramId, first_name: 'Late' }) },
+    });
+    assert.equal(anonymous.status, 401);
   });
 
   await runTest('health endpoints report liveness and readiness', async () => {

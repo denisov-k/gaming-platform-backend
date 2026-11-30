@@ -6,3 +6,5 @@ node_modules
 *.session-wal
 *.session-shm
 secrets/
+
+.env.prod-secrets
