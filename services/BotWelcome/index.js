@@ -4,32 +4,44 @@
 const Config = require('../Config').data;
 const Audit = require('../Audit');
 
+// What the player gets first, then the 18+ terms in small print: opening the
+// app still means accepting them.
 const TEXTS = {
   ru: {
     body: [
-      '🔞 <b>Только для лиц старше 18 лет.</b>',
+      '🚀 <b>Добро пожаловать в {brand}!</b>',
       '',
-      'Это игры на реальные деньги. Вы можете проиграть внесённые средства — играйте только на сумму, которую готовы потерять. Попробовать без риска можно в демо-режиме.',
+      'Ракета взлетает — множитель растёт. Успейте забрать ставку, пока она не улетела.',
       '',
-      'Открывая приложение, вы подтверждаете, что вам исполнилось 18 лет и азартные игры разрешены в вашей стране, и принимаете {terms} и {privacy}.',
+      '💎 Пополнение: USDT, TON, звёзды и подарки Telegram',
+      '⚡ Вывод в Crypto Bot, на TON-кошелёк, звёздами или подарком',
+      '🎮 Демо-режим — попробуйте бесплатно, без пополнения',
+      '',
+      '<i>🔞 18+. Игра на реальные деньги: ставьте только то, что готовы потерять. Открывая приложение, вы подтверждаете, что вам есть 18 лет и азартные игры разрешены в вашей стране, и принимаете {terms} и {privacy}.</i>',
     ].join('\n'),
     terms: 'Условия использования',
     privacy: 'Политику конфиденциальности',
-    button: 'Мне есть 18 — открыть игру',
+    button: '🚀 Играть',
   },
   en: {
     body: [
-      '🔞 <b>For adults 18+ only.</b>',
+      '🚀 <b>Welcome to {brand}!</b>',
       '',
-      'These are real-money games. You can lose the funds you deposit — only play with money you can afford to lose. Demo mode lets you try without risk.',
+      'The rocket takes off and the multiplier grows. Cash out before it flies away.',
       '',
-      'By opening the app you confirm that you are 18 or older and that gambling is legal where you are, and you accept the {terms} and the {privacy}.',
+      '💎 Deposit with USDT, TON, Telegram Stars and gifts',
+      '⚡ Withdraw to Crypto Bot, a TON wallet, in Stars or as a gift',
+      '🎮 Demo mode — try it for free, no deposit needed',
+      '',
+      '<i>🔞 For adults 18+ only. Real-money games: only bet what you can afford to lose. By opening the app you confirm that you are 18 or older and that gambling is legal where you are, and you accept the {terms} and the {privacy}.</i>',
     ].join('\n'),
     terms: 'Terms of Use',
     privacy: 'Privacy Policy',
-    button: "I'm 18+ — open the game",
+    button: '🚀 Play',
   },
 };
+
+const escapeHtml = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function isStartCommand(message) {
   return message?.chat?.type === 'private' && /^\/start(?:@\w+)?(?:\s|$)/.test(String(message.text || ''));
@@ -46,6 +58,7 @@ function buildWelcome(languageCode) {
   const link = (path, label) => (base ? `<a href="${base}${path}">${label}</a>` : label);
 
   const text = texts.body
+    .replace('{brand}', escapeHtml(Config.brandName || 'Podarix'))
     .replace('{terms}', link('/legal/terms.html', texts.terms))
     .replace('{privacy}', link('/legal/privacy.html', texts.privacy));
 
