@@ -3321,6 +3321,43 @@ async function main() {
     }
   });
 
+  await runTest('the bot and the profile speak Ukrainian and Uzbek', async () => {
+    const BotWelcome = require('../services/BotWelcome');
+    const Notifier = require('../services/Notifier');
+
+    // Own language where we have it, Russian for the neighbours and when
+    // unknown, English for everybody else.
+    assert.match(BotWelcome.buildWelcome('uk').text, /Ласкаво просимо до Podarix/);
+    assert.match(BotWelcome.buildWelcome('uz').text, /Podarixga xush kelibsiz/);
+    assert.match(BotWelcome.buildWelcome('kk').text, /Добро пожаловать/);
+    assert.match(BotWelcome.buildWelcome(undefined).text, /Добро пожаловать/);
+    assert.match(BotWelcome.buildWelcome('pt-br').text, /Welcome to Podarix/);
+    assert.deepEqual(['uk', 'uz-UZ', 'kk', 'hi'].map(Notifier.languageFor), ['uk', 'uz', 'ru', 'en']);
+
+    // Every message exists in every language and fills in its values.
+    const params = {
+      added: 2, tickets: 5, total: 40, prize: 'Test <Prize>', winner: 'Ann', drawAt: new Date('2026-12-06T17:00:00Z'),
+      amount: 12.5, usdt: '12.5', balance: 3, gift: 'Plush Pepe', stars: 0,
+    };
+    for (const [key, byLanguage] of Object.entries(Notifier.MESSAGES)) {
+      for (const language of Notifier.LANGUAGES) {
+        const text = byLanguage[language]?.(params);
+        assert.ok(text && !/undefined|NaN|\[object/.test(text), `${key} in ${language}: ${text}`);
+      }
+    }
+    assert.match(Notifier.MESSAGES.raffle_ticket.uk(params), /\+2 квитки.*Test &lt;Prize&gt;[\s\S]*5 квитків[\s\S]*у неділю о 19:00 за Києвом/);
+    assert.match(Notifier.MESSAGES.raffle_ticket.uz(params), /\+2 ta chipta[\s\S]*yakshanba kuni soat 22:00 da/);
+
+    // The profile accepts the new languages.
+    const player = await signUpUser(uniqueEmail('language-uz'));
+    for (const language of ['uz', 'uk']) {
+      const saved = await http.request('/auth/language', { method: 'POST', cookie: player.sessionCookie, json: { language } });
+      assert.equal(saved.status, 200);
+    }
+    const stored = await Storage.db.user.findByPk(player.body.id);
+    assert.equal(stored.language, 'uk');
+  });
+
   await runTest('moderators list withdrawals by status', async () => {
     const admin = await signInAdmin();
     const player = await signUpUser(uniqueEmail('withdraw-list'));

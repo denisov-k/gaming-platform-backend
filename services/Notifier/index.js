@@ -39,6 +39,10 @@ const plural = {
   },
 };
 const ticketsRu = (n) => `${n} ${plural.ru(n, 'билет', 'билета', 'билетов')}`;
+// Ukrainian counts like Russian: 1 квиток, 2 квитки, 5 квитків.
+const ticketsUk = (n) => `${n} ${plural.ru(n, 'квиток', 'квитки', 'квитків')}`;
+// Uzbek nouns do not change after a number: 5 ta chipta.
+const ticketsUz = (n) => `${n} ta chipta`;
 
 // "в воскресенье в 20:00 по Москве" / "on Sunday at 17:00 UTC".
 function formatDraw(date, language) {
@@ -48,6 +52,18 @@ function formatDraw(date, language) {
     const day = at.toLocaleDateString('ru-RU', { weekday: 'long', timeZone: 'Europe/Moscow' });
     const time = at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
     return `${day === 'вторник' ? 'во' : 'в'} ${day.replace(/а$/, 'у')} в ${time} по Москве`;
+  }
+  if (language === 'uk') {
+    // "у неділю о 19:00 за Києвом"
+    const day = at.toLocaleDateString('uk-UA', { weekday: 'long', timeZone: 'Europe/Kyiv' });
+    const time = at.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Kyiv' });
+    return `у ${day.replace(/я$/, 'ю').replace(/а$/, 'у')} ${time.startsWith('11') ? 'об' : 'о'} ${time} за Києвом`;
+  }
+  if (language === 'uz') {
+    // "yakshanba kuni soat 22:00 da (Toshkent vaqti bilan)"
+    const day = at.toLocaleDateString('uz-Latn-UZ', { weekday: 'long', timeZone: 'Asia/Tashkent' });
+    const time = at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tashkent' });
+    return `${day} kuni soat ${time} da (Toshkent vaqti bilan)`;
   }
   const day = at.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
   const time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
@@ -60,28 +76,44 @@ const ticketsEn = (n) => `${n} ticket${n === 1 ? '' : 's'}`;
 const MESSAGES = {
   raffle_ticket: {
     ru: (p) => `🎟 Ваш друг сделал ставку — ${p.added > 1 ? `у вас +${ticketsRu(p.added)}` : 'у вас новый билет'} на розыгрыш <b>${escapeHtml(p.prize)}</b>.\nВсего у вас ${ticketsRu(p.tickets)}. Розыгрыш ${formatDraw(p.drawAt, 'ru')}.`,
+    uk: (p) => `🎟 Ваш друг зробив ставку — ${p.added > 1 ? `у вас +${ticketsUk(p.added)}` : 'у вас новий квиток'} на розіграш <b>${escapeHtml(p.prize)}</b>.\nУсього у вас ${ticketsUk(p.tickets)}. Розіграш ${formatDraw(p.drawAt, 'uk')}.`,
+    uz: (p) => `🎟 Doʻstingiz tikish qildi — ${p.added > 1 ? `sizga +${ticketsUz(p.added)} qoʻshildi` : 'sizga yangi chipta qoʻshildi'}. Sovrin: <b>${escapeHtml(p.prize)}</b>.\nJami chiptalaringiz: ${p.tickets} ta. Sovrinli oʻyin ${formatDraw(p.drawAt, 'uz')} boʻlib oʻtadi.`,
     en: (p) => `🎟 Your friend placed a bet — ${p.added > 1 ? `+${ticketsEn(p.added)}` : 'a new ticket'} for the <b>${escapeHtml(p.prize)}</b> draw.\nYou have ${ticketsEn(p.tickets)}. The draw is ${formatDraw(p.drawAt, 'en')}.`,
   },
   raffle_reminder: {
     ru: (p) => `⏰ Через 2 часа разыгрываем <b>${escapeHtml(p.prize)}</b>. У вас ${ticketsRu(p.tickets)}.\nЕщё успеете пригласить друзей и добавить билетов.`,
+    uk: (p) => `⏰ За 2 години розігруємо <b>${escapeHtml(p.prize)}</b>. У вас ${ticketsUk(p.tickets)}.\nЩе встигнете запросити друзів і додати квитків.`,
+    uz: (p) => `⏰ 2 soatdan keyin <b>${escapeHtml(p.prize)}</b> oʻynaladi. Sizda ${ticketsUz(p.tickets)} bor.\nDoʻstlarni taklif qilib, yana chipta olishga ulgurasiz.`,
     en: (p) => `⏰ <b>${escapeHtml(p.prize)}</b> is drawn in 2 hours. You have ${ticketsEn(p.tickets)}.\nThere is still time to invite friends for more tickets.`,
   },
   raffle_won: {
     ru: (p) => `🏆 <b>Поздравляем! Вы выиграли ${escapeHtml(p.prize)}!</b>\n${p.tickets === 1 ? 'Ваш билет' : `Ваши ${ticketsRu(p.tickets)}`} из ${p.total} ${p.tickets === 1 ? 'сыграл' : 'сыграли'}. Подарок придёт в Telegram после проверки.`,
+    uk: (p) => `🏆 <b>Вітаємо! Ви виграли ${escapeHtml(p.prize)}!</b>\n${p.tickets === 1 ? 'Ваш квиток' : `Ваші ${ticketsUk(p.tickets)}`} із ${p.total} ${p.tickets === 1 ? 'зіграв' : 'зіграли'}. Подарунок надійде в Telegram після перевірки.`,
+    uz: (p) => `🏆 <b>Tabriklaymiz! Siz ${escapeHtml(p.prize)} yutib oldingiz!</b>\nJami ${p.total} ta chiptadan sizning ${p.tickets === 1 ? 'chiptangiz' : `${p.tickets} ta chiptangiz`} yutdi. Sovgʻa tekshiruvdan soʻng Telegram orqali yuboriladi.`,
     en: (p) => `🏆 <b>Congratulations! You won ${escapeHtml(p.prize)}!</b>\nYour ${ticketsEn(p.tickets)} out of ${p.total} did it. The gift arrives in Telegram after a check.`,
   },
   raffle_lost: {
     ru: (p) => `Розыгрыш завершён: <b>${escapeHtml(p.prize)}</b> выиграл ${escapeHtml(p.winner)}.\nНовый розыгрыш уже идёт — приглашайте друзей, билеты считаются заново.`,
+    uk: (p) => `Розіграш завершено: переможець — ${escapeHtml(p.winner)}, приз — <b>${escapeHtml(p.prize)}</b>.\nНовий розіграш уже триває — запрошуйте друзів, квитки рахуються заново.`,
+    uz: (p) => `Sovrinli oʻyin yakunlandi: <b>${escapeHtml(p.prize)}</b> sovrinini ${escapeHtml(p.winner)} yutib oldi.\nYangi sovrinli oʻyin boshlandi — doʻstlarni taklif qiling, chiptalar noldan hisoblanadi.`,
     en: (p) => `The draw is over: ${escapeHtml(p.winner)} won <b>${escapeHtml(p.prize)}</b>.\nA new draw has started — invite friends, tickets count from zero.`,
   },
   raffle_rolled_over: {
     ru: (p) => `Билетов на розыгрыш не хватило, поэтому <b>${escapeHtml(p.prize)}</b> переходит на следующую неделю.\n${p.tickets === 1 ? 'Ваш билет остаётся' : `Ваши ${ticketsRu(p.tickets)} остаются`} в игре.`,
+    uk: (p) => `Квитків на розіграш не вистачило, тому <b>${escapeHtml(p.prize)}</b> переходить на наступний тиждень.\n${p.tickets === 1 ? 'Ваш квиток залишається' : `Ваші ${ticketsUk(p.tickets)} залишаються`} у грі.`,
+    uz: (p) => `Chiptalar yetarli boʻlmadi, shuning uchun <b>${escapeHtml(p.prize)}</b> keyingi haftaga oʻtkazildi.\nChiptalaringiz (${p.tickets} ta) sovrinli oʻyinda qoladi.`,
     en: (p) => `There were not enough tickets, so <b>${escapeHtml(p.prize)}</b> moves to next week.\nYour ${ticketsEn(p.tickets)} stay in the draw.`,
   },
   withdraw_done: {
     ru: (p) => (p.stars
       ? `✅ Вывод выполнен: <b>${p.stars} ⭐</b> отправлены на ваш аккаунт Telegram.`
       : `✅ Вывод ${p.gift ? `подарка <b>${escapeHtml(p.gift)}</b>` : `<b>${money(p.amount)} $</b>`} выполнен.`),
+    uk: (p) => (p.stars
+      ? `✅ Виведення виконано: <b>${p.stars} ⭐</b> надіслано на ваш акаунт Telegram.`
+      : `✅ Виведення ${p.gift ? `подарунка <b>${escapeHtml(p.gift)}</b>` : `<b>${money(p.amount)} $</b>`} виконано.`),
+    uz: (p) => (p.stars
+      ? `✅ Pul yechildi: <b>${p.stars} ⭐</b> Telegram akkauntingizga yuborildi.`
+      : (p.gift ? `✅ <b>${escapeHtml(p.gift)}</b> sovgʻasi sizga yuborildi.` : `✅ <b>${money(p.amount)} $</b> yechib berildi.`)),
     en: (p) => (p.stars
       ? `✅ Your withdrawal is done: <b>${p.stars} ⭐</b> were sent to your Telegram account.`
       : `✅ Your withdrawal of ${p.gift ? `<b>${escapeHtml(p.gift)}</b>` : `<b>${money(p.amount)} $</b>`} is done.`),
@@ -90,37 +122,53 @@ const MESSAGES = {
     ru: (p) => (p.prize
       ? `Приз <b>${escapeHtml(p.gift)}</b> не выдан: проверка не пройдена. Если это ошибка, напишите в поддержку.`
       : `Заявка на вывод ${money(p.amount)} $ отклонена, деньги вернулись на баланс.`),
+    uk: (p) => (p.prize
+      ? `Приз <b>${escapeHtml(p.gift)}</b> не видано: перевірку не пройдено. Якщо це помилка, напишіть у підтримку.`
+      : `Заявку на виведення ${money(p.amount)} $ відхилено, гроші повернулися на баланс.`),
+    uz: (p) => (p.prize
+      ? `<b>${escapeHtml(p.gift)}</b> sovrini berilmadi: tekshiruvdan oʻtmadi. Agar bu xato boʻlsa, qoʻllab-quvvatlash xizmatiga yozing.`
+      : `${money(p.amount)} $ yechish soʻrovi rad etildi, pul balansingizga qaytarildi.`),
     en: (p) => (p.prize
       ? `The prize <b>${escapeHtml(p.gift)}</b> was not given out: it did not pass the check. If this is a mistake, contact support.`
       : `Your withdrawal of ${money(p.amount)} $ was declined; the money is back on your balance.`),
   },
   deposit_chain: {
     ru: (p) => `✅ Пополнение зачислено: <b>${money(p.amount)} $</b> (${p.usdt} USDT). Удачной игры!`,
+    uk: (p) => `✅ Поповнення зараховано: <b>${money(p.amount)} $</b> (${p.usdt} USDT). Вдалої гри!`,
+    uz: (p) => `✅ Hisobingiz toʻldirildi: <b>${money(p.amount)} $</b> (${p.usdt} USDT). Omad!`,
     en: (p) => `✅ Deposit credited: <b>${money(p.amount)} $</b> (${p.usdt} USDT). Good luck!`,
   },
   balance_reminder: {
     ru: (p) => `🚀 На вашем балансе <b>${money(p.balance)} $</b>. Ракета уже на старте — заходите сыграть.`,
+    uk: (p) => `🚀 На вашому балансі <b>${money(p.balance)} $</b>. Ракета вже на старті — заходьте зіграти.`,
+    uz: (p) => `🚀 Balansingizda <b>${money(p.balance)} $</b> bor. Raketa uchishga tayyor — kirib oʻynang.`,
     en: (p) => `🚀 You have <b>${money(p.balance)} $</b> on your balance. The rocket is ready — come and play.`,
   },
 };
 
 const BUTTONS = {
   ru: { open: 'Открыть', promo: 'Пригласить друзей', wallet: 'Кошелёк', play: 'Играть' },
+  uk: { open: 'Відкрити', promo: 'Запросити друзів', wallet: 'Гаманець', play: 'Грати' },
+  uz: { open: 'Ochish', promo: 'Doʻstlarni taklif qilish', wallet: 'Hamyon', play: 'Oʻynash' },
   en: { open: 'Open', promo: 'Invite friends', wallet: 'Wallet', play: 'Play' },
 };
 
-const languageOf = (user) => (user?.language === 'en' ? 'en' : 'ru');
+// The languages the apps and the bot speak (the same set as the apps' i18n
+// resources and the /auth/language route).
+const LANGUAGES = ['ru', 'en', 'uk', 'uz'];
+const languageOf = (user) => (LANGUAGES.includes(user?.language) ? user.language : 'ru');
 
 // Languages whose speakers usually read Russian better than English (the
 // same list as the apps' i18n).
 const RUSSIAN_READERS = new Set(['uk', 'be', 'kk', 'uz', 'ky', 'tg', 'tk', 'az', 'hy', 'ka']);
 
-// Our language for a Telegram language code: "ru" for Russian and the
-// neighbours, "en" for everybody else; null if unknown.
+// Our language for a Telegram language code: its own if we have it, "ru"
+// for the neighbours, "en" for everybody else; null if unknown.
 function languageFor(code) {
   const base = typeof code === 'string' && code ? code.toLowerCase().split('-')[0] : null;
   if (!base) return null;
-  return base === 'ru' || RUSSIAN_READERS.has(base) ? 'ru' : 'en';
+  if (LANGUAGES.includes(base)) return base;
+  return RUSSIAN_READERS.has(base) ? 'ru' : 'en';
 }
 
 function appUrl() {
@@ -268,3 +316,4 @@ class NotifierService {
 module.exports = new NotifierService();
 module.exports.MESSAGES = MESSAGES;
 module.exports.languageFor = languageFor;
+module.exports.LANGUAGES = LANGUAGES;

@@ -23,6 +23,38 @@ const TEXTS = {
     privacy: 'Политику конфиденциальности',
     button: '🚀 Играть',
   },
+  uk: {
+    body: [
+      '🚀 <b>Ласкаво просимо до {brand}!</b>',
+      '',
+      'Ракета злітає — множник зростає. Встигніть забрати ставку, поки вона не полетіла.',
+      '',
+      '💎 Поповнення: USDT, TON, зірки та подарунки Telegram',
+      '⚡ Виведення в Crypto Bot, на TON-гаманець, зірками або подарунком',
+      '🎮 Демо-режим — спробуйте безкоштовно, без поповнення',
+      '',
+      '<i>🔞 18+. Гра на реальні гроші: ставте лише те, що готові втратити. Відкриваючи застосунок, ви підтверджуєте, що вам виповнилося 18 років і азартні ігри дозволені у вашій країні, та приймаєте {terms} і {privacy}.</i>',
+    ].join('\n'),
+    terms: 'Умови використання',
+    privacy: 'Політику конфіденційності',
+    button: '🚀 Грати',
+  },
+  uz: {
+    body: [
+      '🚀 <b>{brand}ga xush kelibsiz!</b>',
+      '',
+      'Raketa uchadi — koeffitsiyent oʻsadi. U uchib ketmasidan oldin yutugʻingizni olib qoling.',
+      '',
+      '💎 Hisobni toʻldirish: USDT, TON, Telegram yulduzlari va sovgʻalari',
+      '⚡ Pul yechish: Crypto Bot, TON hamyon, yulduzlar yoki sovgʻa',
+      '🎮 Demo rejimi — pul kiritmasdan, bepul sinab koʻring',
+      '',
+      '<i>🔞 18+. Oʻyin haqiqiy pulga oʻynaladi: faqat yoʻqotishga tayyor boʻlgan pulingizni tiking. Ilovani ochish orqali siz 18 yoshga toʻlganingizni va mamlakatingizda qimor oʻyinlariga ruxsat berilganini tasdiqlaysiz hamda {terms} va {privacy}ni qabul qilasiz.</i>',
+    ].join('\n'),
+    terms: 'Foydalanish shartlari',
+    privacy: 'Maxfiylik siyosati',
+    button: '🚀 Oʻynash',
+  },
   en: {
     body: [
       '🚀 <b>Welcome to {brand}!</b>',
@@ -53,7 +85,9 @@ function appUrl() {
 }
 
 function buildWelcome(languageCode) {
-  const texts = String(languageCode || '').toLowerCase().startsWith('ru') || !languageCode ? TEXTS.ru : TEXTS.en;
+  // Telegram's language of the player: ours if we have it, Russian for the
+  // neighbours and when unknown, English for everybody else.
+  const texts = TEXTS[require('../Notifier').languageFor(languageCode) || 'ru'] || TEXTS.ru;
   const base = appUrl();
   const link = (path, label) => (base ? `<a href="${base}${path}">${label}</a>` : label);
 

@@ -53,7 +53,7 @@ module.exports = (sequelize, Sequelize) => {
       defaultValue: 0
     },
     // Bot messages (migration 018, services/Notifier): the interface
-    // language ("ru" / "en"), when Telegram last refused a message (the bot
+    // language ("ru", "en", "uk", "uz"), when Telegram last refused a message (the bot
     // was not started or is blocked), the last balance reminder.
     language: {
       type: Sequelize.STRING(8),

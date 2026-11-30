@@ -73,7 +73,7 @@ router.post("/sign_out", asyncHandler(async (req, res) => {
 
 // The interface language chosen in the profile: the bot writes in it.
 const languageSchema = z.object({
-  body: z.object({ language: z.enum(['ru', 'en']) }),
+  body: z.object({ language: z.enum(require('../services/Notifier').LANGUAGES) }),
   params: z.object({}).optional().default({}),
   query: z.object({}).optional().default({}),
 });
