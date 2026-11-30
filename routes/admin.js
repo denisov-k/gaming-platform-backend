@@ -159,28 +159,8 @@ router.get("/gift-market", asyncHandler(async (_req, res) => {
   res.status(200).send(await GiftMarket.getStatus());
 }));
 
-// Collections on resale, to add to the accepted list.
-router.get("/gift-market/catalog", asyncHandler(async (_req, res) => {
-  res.status(200).send({ collections: await GiftMarket.getCatalog() });
-}));
-
-const marketCollectionSchema = z.object({
-  body: z.object({
-    gift_id: z.string().regex(/^\d{1,32}$/),
-    // Accepted on deposit and given out on withdrawal, together.
-    enabled: z.boolean().optional(),
-    deposit_enabled: z.boolean().optional(),
-    withdraw_enabled: z.boolean().optional(),
-    max_stars: z.number().int().positive().nullable().optional(),
-  }),
-  params: z.object({}).optional().default({}),
-  query: z.object({}).optional().default({}),
-});
-
-router.post("/gift-market/collections", validate(marketCollectionSchema), asyncHandler(async (req, res) => {
-  await GiftMarket.saveCollection(req.body);
-  res.status(200).send(await GiftMarket.getStatus());
-}));
+// Collections are not edited by hand: every one on the market is accepted
+// (GIFT_MARKET_ALL_COLLECTIONS), with prices from the market.
 
 router.post("/gift-market/floors/refresh", asyncHandler(async (_req, res) => {
   await GiftMarket.refreshFloors();
@@ -224,6 +204,41 @@ const trafficStatsSchema = z.object({
 
 router.get("/traffic-stats", validate(trafficStatsSchema), asyncHandler(async (req, res) => {
   res.status(200).send(await TrafficStats.getReport({ days: req.query.days }));
+}));
+
+// Stars for the gift market account (services/StarsTreasury): the state, a
+// price for an order, paying a priced order, and checking an unclear one.
+const starsQuoteSchema = z.object({
+  body: z.object({ stars: z.coerce.number().int().min(50).max(1000000) }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+const starsTopupSchema = z.object({
+  body: z.object({ id: z.coerce.number().int().positive() }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+
+router.get("/stars", asyncHandler(async (_req, res) => {
+  res.status(200).send(await require("../services/StarsTreasury").status());
+}));
+
+router.post("/stars/quote", validate(starsQuoteSchema), asyncHandler(async (req, res) => {
+  res.status(200).send(await require("../services/StarsTreasury").quote(req.body.stars, req.user.id));
+}));
+
+router.post("/stars/pay", validate(starsTopupSchema), asyncHandler(async (req, res) => {
+  res.status(200).send(await require("../services/StarsTreasury").pay(req.body.id, req.user.id));
+}));
+
+router.post("/stars/refresh", validate(starsTopupSchema), asyncHandler(async (req, res) => {
+  res.status(200).send(await require("../services/StarsTreasury").refresh(req.body.id));
+}));
+
+// Product analytics for the last ?days=30 (1..365): activity, returns,
+// the way to the first deposit, money by day, the bot, events.
+router.get("/analytics", validate(trafficStatsSchema), asyncHandler(async (req, res) => {
+  res.status(200).send(await require("../services/Analytics").report({ days: req.query.days }));
 }));
 
 router.get("/users/list",asyncHandler(async (req, res) => {

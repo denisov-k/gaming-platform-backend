@@ -290,12 +290,17 @@ module.exports = async function startWalletListener() {
   }
 
   isPolling = true;
-  const treasuryAddress = await Transactions.getTreasuryAddress();
-  Audit.log('wallet.listener.started', null, { address: treasuryAddress });
+  // The current treasury, and earlier wallet versions still watched after a
+  // switch (services/TonTreasury): a deposit sent to the old address is not
+  // lost. Each address keeps its own cursor.
+  const watched = await require('../../services/TonTreasury').watchedAddresses();
+  Audit.log('wallet.listener.started', null, { addresses: watched });
 
   const checkTransactions = async () => {
     try {
-      await tick(treasuryAddress);
+      for (const { address } of watched) {
+        await tick(address);
+      }
     } catch (error) {
       Audit.log('wallet.listener.fetch_failed', null, { error: error.message || String(error) });
     } finally {
