@@ -51,6 +51,27 @@ module.exports = (sequelize, Sequelize) => {
       type: Sequelize.INTEGER,
       allowNull: false,
       defaultValue: 0
+    },
+    // Bot messages (migration 018, services/Notifier): the interface
+    // language ("ru" / "en"), when Telegram last refused a message (the bot
+    // was not started or is blocked), the last balance reminder.
+    language: {
+      type: Sequelize.STRING(8),
+      allowNull: true
+    },
+    bot_blocked_at: {
+      type: Sequelize.DATE,
+      allowNull: true
+    },
+    reminded_at: {
+      type: Sequelize.DATE,
+      allowNull: true
+    },
+    // The Telegram @username (without "@"), from the last Telegram sign-in
+    // (migration 022): Stars withdrawals go to it.
+    telegram_username: {
+      type: Sequelize.STRING(64),
+      allowNull: true
     }
   });
 };

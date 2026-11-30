@@ -28,6 +28,7 @@ class CryptoBotPaymentsService {
     }
 
     const normalizedAsset = String(asset || '').trim().toUpperCase();
+    const swapTo = Config.cryptoBot.swapTo || '';
 
     if (!SUPPORTED_ASSETS.has(normalizedAsset)) {
       throw AppError.badRequest('Unsupported Crypto Bot asset');
@@ -49,6 +50,8 @@ class CryptoBotPaymentsService {
       payload,
       allow_comments: false,
       allow_anonymous: false,
+      // Converted on the app's balance after payment (see Config cryptoBot.swapTo).
+      ...(swapTo && swapTo !== normalizedAsset ? { swap_to: swapTo } : {}),
       // Crypto Bot stops accepting payment after this, so an old invoice
       // cannot be paid later at an outdated rate.
       expires_in: Math.max(60, Math.round(ttlMs / 1000)),

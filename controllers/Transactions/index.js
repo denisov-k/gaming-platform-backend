@@ -12,9 +12,7 @@ const Money = require("../../services/Money");
 const Pricing = require("../../services/Pricing");
 const Audit = require("../../services/Audit");
 
-const { mnemonicToWalletKey } = require("@ton/crypto");
-const { getHttpEndpoint } = require("@orbs-network/ton-access");
-const { TonClient, WalletContractV3R2, internal } = require("@ton/ton");
+const { TonClient, internal } = require("@ton/ton");
 
 const WITHDRAW_REASON = 'withdraw';
 const WITHDRAW_REFUND_REASON = 'withdraw_refund';
@@ -33,7 +31,9 @@ const DEPOSIT_STATUS_EXPIRED = 'expired';
 const WITHDRAW_METHOD_TON = 'ton';
 const WITHDRAW_METHOD_CRYPTOBOT = 'cryptobot';
 const WITHDRAW_METHOD_GIFT = 'gift';
-const WITHDRAW_METHODS = [WITHDRAW_METHOD_TON, WITHDRAW_METHOD_CRYPTOBOT, WITHDRAW_METHOD_GIFT];
+// Stars bought on Fragment for the player's @username (services/StarsTreasury).
+const WITHDRAW_METHOD_STARS = 'stars';
+const WITHDRAW_METHODS = [WITHDRAW_METHOD_TON, WITHDRAW_METHOD_CRYPTOBOT, WITHDRAW_METHOD_GIFT, WITHDRAW_METHOD_STARS];
 const PENDING_DEPOSIT_REASONS = [WALLET_DEPOSIT_REASON, CRYPTOBOT_DEPOSIT_REASON];
 // Rewards that sit in users.unclaimed_balance until the user collects them.
 const UNCLAIMED_REASONS = ['rakeback', 'agency'];
@@ -52,6 +52,52 @@ function GiftStock() {
 
 function GiftMarket() {
   return require('../../services/GiftMarket');
+}
+
+function StarsTreasury() {
+  return require('../../services/StarsTreasury');
+}
+
+function starsWithdrawConfig() {
+  return require('../../services/Config').data.withdrawals.stars;
+}
+
+// What `stars` cost the player, in balance units (rounded up to a cent).
+function starsWithdrawPrice(stars) {
+  const unitUsd = Number(require('../../services/Config').data.pricing.balanceUnitUsdRate || 1);
+  return Math.ceil(((stars * starsWithdrawConfig().usdPerStar) / unitUsd) * 100 - 1e-9) / 100;
+}
+
+// Whether Stars can be bought for players now: switched on, and the Stars
+// purchase itself has no blocker.
+async function starsWithdrawAvailable() {
+  if (!starsWithdrawConfig().enabled) return false;
+  return !(await StarsTreasury().blocker().catch(() => 'unavailable'));
+}
+
+// Tells the player about a decided withdrawal (services/Notifier). Never
+// fails the request: a message is not worth an error.
+function notifyWithdraw(request, key) {
+  const data = request.reason_data || {};
+  const gift = data.method === WITHDRAW_METHOD_GIFT ? (data.payout_gift_name || data.gift_name || null) : null;
+  const stars = data.method === WITHDRAW_METHOD_STARS ? Number(data.stars) || null : null;
+  require('../../services/Notifier')
+    .send(request.user_id, key, { amount: request.amount, gift, stars, prize: Boolean(data.prize) }, { button: 'wallet', path: '/wallet' })
+    .catch(() => undefined);
+}
+
+// What a withdrawal request records about a market gift (GiftMarket quote).
+function marketGiftReasonData(quote) {
+  return {
+    gift_source: 'market',
+    market_gift_id: quote.giftId,
+    gift_name: quote.model ? `${quote.title} · ${quote.model}` : quote.title,
+    market_model: quote.model,
+    market_model_document_id: quote.modelDocumentId,
+    gift_emoji: '\u{1F381}',
+    market_floor_stars: quote.floorStars,
+    market_max_stars: quote.maxStars,
+  };
 }
 
 class TransactionsController {
@@ -184,6 +230,7 @@ class TransactionsController {
         await request.save({ transaction: dbTransaction });
 
         const balanceState = await this.getBalanceState(request.user_id, dbTransaction);
+        dbTransaction.afterCommit(() => notifyWithdraw(request, 'withdraw_done'));
 
         return {
           transaction: serializeTransaction(request),
@@ -400,6 +447,17 @@ class TransactionsController {
       };
 
       await transaction.save({ transaction: dbTransaction });
+      dbTransaction.afterCommit(() => notifyWithdraw(transaction, 'withdraw_rejected'));
+
+      // A prize was never the player's money: nothing to return.
+      if (transaction.reason_data?.prize) {
+        const balanceState = await this.getBalanceState(transaction.user_id, dbTransaction);
+        return {
+          request: serializeTransaction(transaction),
+          refund: null,
+          ...balanceState,
+        };
+      }
 
       const refund = await this.increase(
         transaction.user_id,
@@ -722,13 +780,12 @@ class TransactionsController {
     return getDepositTtlMs(reason);
   }
 
+  // The treasury of the configured wallet version (services/TonTreasury).
   async getTreasuryAddress() {
-    const key = await mnemonicToWalletKey(Config.mnemonic.split(" "));
-    const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
-    return wallet.address.toString();
+    return require('../../services/TonTreasury').address();
   }
 
-  // request: { method: 'ton' | 'cryptobot' | 'gift', value, address, giftId }
+  // request: { method: 'ton' | 'cryptobot' | 'gift' | 'stars', value, address, giftId, stars }
   async withdrawRequest(userId, request = {}) {
     const method = request.method || WITHDRAW_METHOD_TON;
 
@@ -754,19 +811,28 @@ class TransactionsController {
 
       normalizedValue = parseWithdrawAmount(request.value, WithdrawalsConfig.minCryptoBot);
       reasonData.payout_asset = WithdrawalsConfig.cryptoBotAsset;
+    } else if (method === WITHDRAW_METHOD_STARS) {
+      const { min, max } = starsWithdrawConfig();
+      const stars = Number(request.stars);
+
+      if (!Number.isInteger(stars) || stars < min || stars > max) {
+        throw AppError.badRequest(`Stars: a whole number from ${min} to ${max}`, [{ path: 'code', message: 'stars_amount' }]);
+      }
+
+      if (!(await starsWithdrawAvailable())) {
+        throw AppError.conflict('Stars withdrawals are not available right now');
+      }
+
+      // The price is fixed now; the Stars are bought on approval.
+      normalizedValue = starsWithdrawPrice(stars);
+      reasonData.stars = stars;
+      reasonData.stars_usd_per_star = starsWithdrawConfig().usdPerStar;
     } else if (GiftMarket().isMarketGiftId(request.giftId)) {
       // A gift of a collection on Telegram's market: priced now, from the
       // cheapest listing; delivered on approval from deposits or a purchase.
       const quote = await GiftMarket().quoteWithdrawal(request.giftId);
       normalizedValue = parseAmount(quote.price);
-      reasonData.gift_source = 'market';
-      reasonData.market_gift_id = quote.giftId;
-      reasonData.gift_name = quote.model ? `${quote.title} · ${quote.model}` : quote.title;
-      reasonData.market_model = quote.model;
-      reasonData.market_model_document_id = quote.modelDocumentId;
-      reasonData.gift_emoji = '\u{1F381}';
-      reasonData.market_floor_stars = quote.floorStars;
-      reasonData.market_max_stars = quote.maxStars;
+      Object.assign(reasonData, marketGiftReasonData(quote));
     } else if (GiftStock().isStockGiftId(request.giftId)) {
       // A collectible from the platform's own stock. Its price and
       // availability are read under a row lock inside the transaction below.
@@ -810,6 +876,15 @@ class TransactionsController {
         reasonData.telegram_user_id = Number(user.telegram_id);
       }
 
+      if (method === WITHDRAW_METHOD_STARS) {
+        // Fragment delivers Stars to a @username only.
+        if (!user.telegram_username) {
+          throw AppError.conflict('Stars are sent to a Telegram @username: set one in Telegram and open the app again', [{ path: 'code', message: 'username_required' }]);
+        }
+
+        reasonData.stars_username = user.telegram_username;
+      }
+
       let stockGift = null;
 
       if (stockGiftId !== null) {
@@ -836,6 +911,20 @@ class TransactionsController {
         );
       }
 
+      // Stars deposits can be refunded by Apple / Google for a while: until
+      // then they stay on the balance for bets but cannot leave.
+      const starsHold = await this.getStarsHold(user.id, transaction);
+      if (starsHold.amount > 0 && normalizedValue > user.balance - wagerRemaining - starsHold.amount) {
+        throw AppError.conflict(
+          `${starsHold.amount.toFixed(2)} deposited in Stars can be withdrawn from ${starsHold.until.toISOString().slice(0, 10)}`,
+          [
+            { path: 'code', message: 'stars_hold' },
+            { path: 'stars_hold', message: starsHold.amount.toFixed(2) },
+            { path: 'stars_hold_until', message: starsHold.until.toISOString() },
+          ]
+        );
+      }
+
       const result = await this.decrease(
         user.id,
         normalizedValue,
@@ -854,6 +943,34 @@ class TransactionsController {
         transaction: serializeTransaction(result.transaction)
       };
     });
+  }
+
+  // A prize (the weekly draw, services/Raffle): a gift withdrawal request in
+  // the winner's name, paid by the platform. The prize value is credited and
+  // taken back in one go, so the balance does not change; the request goes
+  // to the moderators' queue like any gift withdrawal, and its rejection
+  // returns nothing (see reject).
+  async createPrizeRequest(userId, quote, prize, dbTransaction) {
+    const user = await User.findOne({ where: { id: userId }, transaction: dbTransaction, lock: dbTransaction.LOCK.UPDATE });
+
+    if (!user?.telegram_id) {
+      throw AppError.conflict('The winner has no Telegram account');
+    }
+
+    const amount = parseAmount(quote.price);
+    await this.increase(user.id, amount, 'prize', prize, true, dbTransaction);
+
+    const result = await this.decrease(user.id, amount, WITHDRAW_REASON, {
+      method: WITHDRAW_METHOD_GIFT,
+      status: WITHDRAW_STATUS_PENDING,
+      requested_at: new Date().toISOString(),
+      telegram_user_id: Number(user.telegram_id),
+      ...marketGiftReasonData(quote),
+      prize: true,
+      ...prize,
+    }, true, dbTransaction);
+
+    return result.transaction;
   }
 
   // Pays an approved withdrawal by its method and returns the payout details
@@ -900,6 +1017,10 @@ class TransactionsController {
       };
     }
 
+    if (method === WITHDRAW_METHOD_STARS) {
+      return this.sendStarsPayout(transaction);
+    }
+
     if (method === WITHDRAW_METHOD_CRYPTOBOT) {
       const telegramUserId = transaction.reason_data?.telegram_user_id;
 
@@ -929,6 +1050,113 @@ class TransactionsController {
       ...buildPayoutQuoteData(payout),
       payout_comment: buildTonPayoutComment(transaction.id),
     };
+  }
+
+  // What of the balance came in as Stars recently enough to be refunded by
+  // the store: { amount, until } - deposits in Stars of the last
+  // DEPOSIT_STARS_HOLD_DAYS days that were not refunded, never more than the
+  // balance; `until` is when the last of them is released.
+  async getStarsHold(userId, t = null) {
+    const days = Number(DepositsConfig.starsHoldDays || 0);
+    if (!(days > 0)) return { amount: 0, until: null };
+
+    const since = new Date(Date.now() - days * 86_400_000);
+    const deposits = await Transaction.findAll({
+      where: {
+        user_id: userId,
+        reason: DEPOSIT_REASON,
+        type: 'increase',
+        executed_at: { [Op.ne]: null },
+        createdAt: { [Op.gte]: since },
+        [Op.and]: [
+          Sequelize.literal(`"reason_data"->>'source' = 'telegram_invoice'`),
+          Sequelize.literal(`("reason_data"->>'refunded_at') IS NULL`),
+        ],
+      },
+      attributes: ['amount', 'createdAt'],
+      transaction: t,
+    });
+
+    if (!deposits.length) return { amount: 0, until: null };
+
+    const user = await User.findOne({ where: { id: userId }, attributes: ['balance'], transaction: t });
+    const total = deposits.reduce((sum, row) => sum + Number(row.amount), 0);
+    const amount = Math.max(Math.min(total, Number(user?.balance || 0)), 0);
+    const last = Math.max(...deposits.map((row) => new Date(row.createdAt).getTime()));
+
+    return { amount: Math.round(amount * 100) / 100, until: new Date(last + days * 86_400_000) };
+  }
+
+  // A Telegram Stars payment refunded (by the store or by us): what it
+  // credited is taken back, even below zero (bets and withdrawals then stop
+  // until the balance is positive). Once per payment.
+  async applyStarsRefund({ chargeId, stars }) {
+    return sequelize.transaction(async (dbTransaction) => {
+      const deposit = await Transaction.findOne({
+        where: {
+          reason: DEPOSIT_REASON,
+          [Op.and]: [Sequelize.where(Sequelize.literal(`("reason_data"->>'telegram_payment_charge_id')`), String(chargeId))],
+        },
+        transaction: dbTransaction,
+        lock: dbTransaction.LOCK.UPDATE,
+      });
+
+      if (!deposit) return { status: 'not_found' };
+      if (deposit.reason_data?.refunded_at) return { status: 'duplicate', userId: deposit.user_id };
+
+      deposit.reason_data = { ...deposit.reason_data, refunded_at: new Date().toISOString(), refunded_stars: stars ?? null };
+      deposit.changed('reason_data', true);
+      await deposit.save({ transaction: dbTransaction });
+
+      const result = await this.decrease(deposit.user_id, deposit.amount, 'deposit_refund', {
+        source: 'telegram_refund',
+        deposit_id: deposit.id,
+        telegram_payment_charge_id: String(chargeId),
+        refunded_stars: stars ?? null,
+      }, true, dbTransaction);
+
+      return { status: 'applied', userId: deposit.user_id, amount: Number(deposit.amount), balance: result.balance };
+    });
+  }
+
+  // A Stars withdrawal: priced and paid through services/StarsTreasury for
+  // the player's current @username. A refusal before payment leaves nothing
+  // sent (the request can be approved again); a payment whose outcome is
+  // unclear is marked so that it is never paid twice.
+  async sendStarsPayout(transaction) {
+    const data = transaction.reason_data || {};
+    const stars = Number(data.stars);
+    const user = await User.findOne({ where: { id: transaction.user_id } });
+    // The @username may have changed since the request: the current one.
+    const username = user?.telegram_username || data.stars_username || null;
+
+    if (!Number.isInteger(stars) || stars <= 0 || !username) {
+      throw AppError.badRequest('Withdraw request Stars details are missing');
+    }
+
+    const moderatorId = data.approved_by ?? null;
+    const quote = await StarsTreasury().quote(stars, moderatorId, { recipient: username });
+
+    try {
+      const paid = await StarsTreasury().pay(quote.id, moderatorId);
+
+      return {
+        payout_currency: 'STARS',
+        payout_stars: stars,
+        payout_username: username,
+        payout_topup_id: quote.id,
+        payout_ton_cost: paid.ton_cost,
+        payout_usdt_cost: paid.usdt_cost,
+      };
+    } catch (error) {
+      const status = await StarsTreasury().statusOf(quote.id).catch(() => 'unknown');
+
+      if (['paying', 'unknown', 'success'].includes(status)) {
+        error.payoutMayHaveBeenSent = true;
+      }
+
+      throw error;
+    }
   }
 
   // What the withdrawal form needs: which methods the user can use, their
@@ -969,6 +1197,8 @@ class TransactionsController {
       hasTelegram,
       // Still to be bet before the whole balance can be withdrawn.
       wager_remaining: Number(user.wager_remaining || 0),
+      // Deposited in Stars recently: can be bet, withdrawn from `until`.
+      stars_hold: await this.getStarsHold(user.id).then((hold) => ({ amount: hold.amount, until: hold.until ? hold.until.toISOString() : null })),
       methods: {
         ton: {
           available: true,
@@ -991,6 +1221,19 @@ class TransactionsController {
           // Market gifts reach only players who wrote to this account.
           market_account: await GiftMarket().accountUsername().catch(() => null),
         },
+        stars: await (async () => {
+          const config = starsWithdrawConfig();
+          const configured = await starsWithdrawAvailable();
+          return {
+            available: hasTelegram && configured && Boolean(user.telegram_username),
+            configured,
+            // Stars go to this @username; null: the player has none.
+            username: user.telegram_username || null,
+            min: config.min,
+            max: config.max,
+            usd_per_star: config.usdPerStar,
+          };
+        })(),
       }
     };
   }
@@ -1066,6 +1309,8 @@ class TransactionsController {
           gift_name: data.gift_name || null,
           gift_emoji: data.gift_emoji || null,
           gift_source: data.gift_source || null,
+          // A prize of the weekly draw (no money of the player's behind it).
+          prize: Boolean(data.prize),
           // Market gifts: the cheapest listing at the request, the most the
           // purchase may cost on approval, and what was delivered.
           market_floor_stars: data.market_floor_stars ?? null,
@@ -1073,6 +1318,9 @@ class TransactionsController {
           payout_source: data.payout_source || null,
           payout_gift_name: data.payout_gift_name || null,
           payout_stars: data.payout_stars ?? null,
+          // Stars withdrawals: how many, and to which @username.
+          stars: data.stars ?? null,
+          stars_username: data.payout_username || data.stars_username || null,
           payout_amount: data.payout_amount ?? null,
           payout_currency: data.payout_currency || null,
           payout_error: data.payout_error || null,
@@ -1529,21 +1777,20 @@ function mayHaveBeenSent(error) {
 }
 
 async function sendTon(to, value, comment) {
-  const mnemonic = Config.mnemonic;
-  const key = await mnemonicToWalletKey(mnemonic.split(" "));
-  const wallet = WalletContractV3R2.create({ publicKey: key.publicKey, workchain: 0 });
+  const TonTreasury = require('../../services/TonTreasury');
+  const { wallet, key } = await TonTreasury.open();
 
-  const endpoint = await getHttpEndpoint({ network: Config.network || "testnet" });
-  const client = new TonClient({ endpoint });
+  const client = TonTreasury.client();
 
   const walletContract = client.open(wallet);
-  const seqno = await walletContract.getSeqno();
+  const seqno = await TonTreasury.withRetry(() => walletContract.getSeqno());
 
   // From here on the transfer may reach the network even if a call fails.
   try {
     await walletContract.sendTransfer({
       secretKey: key.secretKey,
       seqno: seqno,
+      sendMode: TonTreasury.sendMode(),
       messages: [
         internal({
           to: to,

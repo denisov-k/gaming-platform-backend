@@ -49,12 +49,17 @@ class PricingService {
     const stars = this.getStarsQuote(balanceAmount);
     const marketRates = await this.getMarketRatesOrNull();
     const { usdAmount } = stars;
+    // Crypto Bot invoices carry Crypto Pay's fee on top (Config cryptoBot.payerFeePercent).
+    const feePercent = Number(require('../Config').data.cryptoBot?.payerFeePercent || 0);
+    const cryptoBotUsd = usdAmount / (1 - feePercent / 100);
 
     return {
       balanceAmount: stars.balanceAmount,
       usdAmount,
       updatedAt: marketRates ? marketRates.updatedAt : null,
       ratesAvailable: Boolean(marketRates),
+      // The share of the Crypto Bot amounts that is Crypto Pay's fee.
+      cryptobotFeePercent: feePercent,
       methods: {
         stars: {
           amount: stars.amount,
@@ -69,15 +74,15 @@ class PricingService {
         cryptobot: marketRates
           ? {
             TON: {
-              amount: divideUsdByRate(usdAmount, marketRates.assets.TON.usd, 4),
+              amount: divideUsdByRate(cryptoBotUsd, marketRates.assets.TON.usd, 4),
               currency: 'TON',
             },
             USDT: {
-              amount: divideUsdByRate(usdAmount, marketRates.assets.USDT.usd, 2),
+              amount: divideUsdByRate(cryptoBotUsd, marketRates.assets.USDT.usd, 2),
               currency: 'USDT',
             },
             TRX: {
-              amount: divideUsdByRate(usdAmount, marketRates.assets.TRX.usd, 4),
+              amount: divideUsdByRate(cryptoBotUsd, marketRates.assets.TRX.usd, 4),
               currency: 'TRX',
             },
           }
@@ -293,7 +298,8 @@ function normalizeBalanceAmount(value) {
     throw AppError.badRequest('Balance amount must be greater than zero');
   }
 
-  return Math.max(1, Math.round(amount));
+  // In cents (8.25 tops up exactly what a gift costs); at least 1.
+  return Math.max(1, Math.round(amount * 100) / 100);
 }
 
 function getUsdAmount(balanceAmount) {

@@ -252,6 +252,16 @@ class TelegramPaymentsService {
       return;
     }
 
+    if (update?.message?.refunded_payment) {
+      await this.handleRefundedPayment(update.message);
+      return;
+    }
+
+    // Writing to the bot (or starting it) lets it write back again.
+    if (update?.message?.chat?.type === 'private' && update.message.from?.id) {
+      await require('../Notifier').unblock(update.message.from.id);
+    }
+
     if (update?.message && await require('../BotWelcome').handleMessage(update.message, (method, payload) => this.callBotApi(method, payload))) {
       return;
     }
@@ -308,6 +318,26 @@ class TelegramPaymentsService {
         });
       }
     }
+  }
+
+  // A Stars payment refunded (a store refund through Telegram, or ours): the
+  // credit is taken back from the player's balance.
+  async handleRefundedPayment(message) {
+    const refund = message.refunded_payment;
+    if (refund.currency !== INVOICE_CURRENCY || !refund.telegram_payment_charge_id) {
+      Audit.log('telegram.invoice.refund_skipped', null, { currency: refund.currency, chargeId: refund.telegram_payment_charge_id || null });
+      return;
+    }
+
+    const outcome = await Transactions.applyStarsRefund({ chargeId: refund.telegram_payment_charge_id, stars: Number(refund.total_amount) || null });
+    Audit.log(`telegram.invoice.refund_${outcome.status}`, null, {
+      chargeId: refund.telegram_payment_charge_id,
+      stars: refund.total_amount,
+      telegramId: message.from?.id || message.chat?.id || null,
+      userId: outcome.userId ?? null,
+      amount: outcome.amount ?? null,
+      balance: outcome.balance ?? null,
+    });
   }
 
   // Throws only on transient failures (database, network): the poll loop then
@@ -493,7 +523,9 @@ function parseInvoicePayload(payload) {
     prefix !== INVOICE_PREFIX ||
     !Number.isInteger(userId) ||
     userId <= 0 ||
-    !Number.isInteger(balanceAmount) ||
+    // Balance units in cents ("8.25"), never more precise.
+    !Number.isFinite(balanceAmount) ||
+    Math.abs(Math.round(balanceAmount * 100) - balanceAmount * 100) > 1e-6 ||
     balanceAmount <= 0 ||
     !Number.isInteger(amount) ||
     amount <= 0

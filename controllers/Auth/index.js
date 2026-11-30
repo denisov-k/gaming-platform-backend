@@ -216,6 +216,7 @@ class AuthController {
     });
 
     const telegramName = buildTelegramName(tgUser);
+    const telegramUsername = typeof tgUser.username === 'string' && /^[A-Za-z0-9_]{4,32}$/.test(tgUser.username) ? tgUser.username : null;
 
     if (!user) {
       // The invite comes in start_param ("?startapp=..." of the link), which
@@ -228,18 +229,19 @@ class AuthController {
         telegram_id: tgUser.id,
         source: startParam.source || null,
         name: telegramName,
+        telegram_username: telegramUsername,
         photo_url: tgUser.photo_url,
         referrer_id: referral.referrerId,
         role_id: referral.roleId,
         rakeback: referral.rakeback,
+        // The bot writes in it (services/Notifier); the profile can change it.
+        language: require('../../services/Notifier').languageFor(tgUser.language_code),
       }, referral.link);
-    } else if (user.name !== telegramName || (tgUser.photo_url && user.photo_url !== tgUser.photo_url)) {
-      // Keep the name and photo in step with the Telegram profile.
-      await user.update({
-        name: telegramName,
-        ...(tgUser.photo_url ? { photo_url: tgUser.photo_url } : {}),
-      });
+    } else if (!user.language) {
+      await user.update({ language: require('../../services/Notifier').languageFor(tgUser.language_code) });
     }
+
+    await syncTelegramProfile(user, tgUser);
 
     await createSessionAndSetCookie(req, res, user);
     Audit.log('auth.telegram.success', req, { authenticatedUserId: user.id });
@@ -250,6 +252,26 @@ class AuthController {
       name: user.name,
       telegram_id: user.telegram_id
     })
+  }
+
+  // The app opened in Telegram with a session already in place: the sign-in
+  // above does not run, so the name, photo and @username are brought up to
+  // date here (a username set after the first sign-in reached us only after a
+  // new sign-in before).
+  async telegramProfile(req, res) {
+    let tgUser;
+    try {
+      validate(req.body.tgData, tgSecret);
+      tgUser = JSON.parse(Object.fromEntries(new URLSearchParams(req.body.tgData).entries()).user);
+    } catch (_error) {
+      throw AppError.unauthorized('Invalid Telegram auth payload');
+    }
+    const user = await User.findByPk(req.user.id);
+    if (!user || !user.telegram_id || String(user.telegram_id) !== String(tgUser.id)) {
+      // Another Telegram account than the signed-in one: leave it alone.
+      return res.json({ updated: false });
+    }
+    return res.json({ updated: await syncTelegramProfile(user, tgUser) });
   }
 
   async signOut(req, res) {
@@ -308,6 +330,22 @@ async function getActiveSession(req, res) {
 
 // "Name Surname", or whatever part Telegram has; a missing part is never
 // written as "undefined".
+// Keeps the name, photo and @username in step with the Telegram profile.
+// Returns whether anything changed.
+async function syncTelegramProfile(user, tgUser) {
+  const telegramName = buildTelegramName(tgUser);
+  const telegramUsername = typeof tgUser.username === 'string' && /^[A-Za-z0-9_]{4,32}$/.test(tgUser.username) ? tgUser.username : null;
+  if (user.name === telegramName && (!tgUser.photo_url || user.photo_url === tgUser.photo_url) && user.telegram_username === telegramUsername) {
+    return false;
+  }
+  await user.update({
+    name: telegramName,
+    telegram_username: telegramUsername,
+    ...(tgUser.photo_url ? { photo_url: tgUser.photo_url } : {}),
+  });
+  return true;
+}
+
 function buildTelegramName(tgUser) {
   const name = [tgUser.first_name, tgUser.last_name]
     .map((part) => String(part || '').trim())
