@@ -85,9 +85,9 @@ async function initial(options = {}) {
   });
   await GameLink.create({
     game_id: 1,
-    // In development the game is served under the platform's own address
-    // (the frontend dev server proxies /games/crash/).
-    value: devMode ? '/games/crash/' : 'https://crash.testtty.ru/play'
+    // The game is served under the platform's own address (nginx in
+    // production, the frontend dev server's proxy in development).
+    value: '/games/crash/'
   });
   await GameLink.create({
     game_id: 4,

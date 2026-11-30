@@ -65,8 +65,8 @@ const DEFAULTS_BY_ENV = {
     http: {
       port: 3000,
       corsOrigins: [
-        'https://x.testtty.ru',
-        'https://testtty.ru',
+        'https://podarix.tech',
+        'https://www.podarix.tech',
         'https://poker.frontend-platform.dev.cookies.games',
         'https://poker.frontend-platform.stage.cookies.games',
       ]
