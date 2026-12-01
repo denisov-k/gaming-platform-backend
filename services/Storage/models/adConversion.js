@@ -9,7 +9,7 @@ module.exports = (sequelize, Sequelize) => {
       references: { model: 'users', key: 'id' },
       onDelete: 'CASCADE'
     },
-    // 1 sign-up, 2 first deposit, 3 second deposit.
+    // 1 sign-up, 2 first round played, 3 first deposit.
     goal: {
       type: Sequelize.SMALLINT,
       primaryKey: true,

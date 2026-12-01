@@ -3345,19 +3345,27 @@ async function main() {
       await AdConversions.tick();
       assert.equal(mine().length, 2);
 
-      // A pending deposit is not a deposit; an executed one is the first.
-      await Transactions.increase(full.id, 50, 'deposit', {}, false);
+      // A round played is goal 2: a demo round for one player, a real bet
+      // for the other. Other events of the game do not count.
+      await Storage.db.analyticsEvent.create({ user_id: full.id, name: 'mode_switch', source: 'crash', props: {} });
       await AdConversions.tick();
       assert.equal(mine().length, 2);
+      await Storage.db.analyticsEvent.create({ user_id: full.id, name: 'demo_round', source: 'crash', props: {} });
+      await Transactions.increase(short.id, 3, 'task', {}, true);
+      await Transactions.decrease(short.id, 1, 'purchase', {}, true);
+      await AdConversions.tick();
+      assert.deepEqual(mine().slice(2), ['891001:80699:2', '891002:80699:2']);
+
+      // A pending deposit is not a deposit, nor is a task reward; an executed
+      // deposit is goal 3. Here the request fails: it is kept for later and
+      // not counted as sent...
+      await Transactions.increase(full.id, 50, 'deposit', {}, false);
+      await AdConversions.tick();
+      assert.equal(mine().length, 4);
+      failing = true;
       await Transactions.increase(full.id, 20, 'deposit_chain', {}, true);
       await AdConversions.tick();
-      assert.deepEqual(mine().slice(2), ['891001:80699:2']);
-
-      // A failed request is kept for later and not counted as sent...
-      failing = true;
-      await Transactions.increase(full.id, 5, 'deposit', {}, true);
-      await AdConversions.tick();
-      assert.deepEqual(mine().slice(3), ['891001:80699:3']);
+      assert.deepEqual(mine().slice(4), ['891001:80699:3']);
       const [[failed]] = await Storage.db.sequelize.query(
         'SELECT "attempts", "sent_at", "last_error" FROM "ad_conversions" WHERE "user_id" = :id AND "goal" = 3',
         { replacements: { id: full.id } }
@@ -3369,18 +3377,19 @@ async function main() {
       // ...not at once, but after the pause.
       failing = false;
       await AdConversions.tick();
-      assert.equal(mine().length, 4);
+      assert.equal(mine().length, 5);
       await Storage.db.sequelize.query(
         `UPDATE "ad_conversions" SET "updated_at" = now() - interval '1 hour' WHERE "user_id" = :id AND "goal" = 3`,
         { replacements: { id: full.id } }
       );
       await AdConversions.tick();
-      assert.deepEqual(mine().slice(4), ['891001:80699:3']);
+      assert.deepEqual(mine().slice(5), ['891001:80699:3']);
 
-      // Three goals and no more, however many deposits follow.
+      // Three goals and no more, however many rounds and deposits follow.
+      await Storage.db.analyticsEvent.create({ user_id: full.id, name: 'demo_round', source: 'crash', props: {} });
       await Transactions.increase(full.id, 5, 'deposit', {}, true);
       await AdConversions.tick();
-      assert.equal(mine().length, 5);
+      assert.equal(mine().length, 6);
     } finally {
       AdConversions.request = originalRequest;
       Object.assign(Config.data.adsgram, previous);

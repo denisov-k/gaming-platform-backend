@@ -2,8 +2,9 @@
 // statistics show sign-ups and deposits (its "goals") and it can optimise for
 // them:
 //   goal 1  the account was created
-//   goal 2  first deposit
-//   goal 3  second deposit
+//   goal 2  first round played: a demo round (the game's "demo_round"
+//           event, see services/Analytics) or a real bet
+//   goal 3  first deposit
 //
 // A player counts when the link they came by carried the campaign id (the
 // part of the source tag after "__", see parseStartParam in controllers/Auth)
@@ -55,16 +56,21 @@ class AdConversionsService {
          FROM "users" u
         CROSS JOIN (VALUES (1), (2), (3)) AS g("goal")
         CROSS JOIN LATERAL (
-          SELECT COUNT(*) AS "deposits" FROM "transactions" t
-           WHERE t."user_id" = u."id" AND t."type" = 'increase'
-             AND t."reason" IN (:depositReasons) AND t."executed_at" IS NOT NULL
+          SELECT EXISTS (SELECT 1 FROM "analytics_events" e
+                          WHERE e."user_id" = u."id" AND e."name" = 'demo_round')
+                 OR EXISTS (SELECT 1 FROM "transactions" t
+                             WHERE t."user_id" = u."id" AND t."type" = 'decrease'
+                               AND t."reason" = 'purchase' AND t."executed_at" IS NOT NULL) AS "played",
+                 EXISTS (SELECT 1 FROM "transactions" t
+                          WHERE t."user_id" = u."id" AND t."type" = 'increase'
+                            AND t."reason" IN (:depositReasons) AND t."executed_at" IS NOT NULL) AS "deposited"
         ) d
          LEFT JOIN "ad_conversions" c ON c."user_id" = u."id" AND c."goal" = g."goal"
         WHERE u."ad_campaign_id" IS NOT NULL
           AND u."source" LIKE 'adsgram%'
           AND u."telegram_id" IS NOT NULL
           AND u."createdAt" >= now() - make_interval(days => :windowDays)
-          AND d."deposits" >= g."goal" - 1
+          AND (g."goal" = 1 OR (g."goal" = 2 AND d."played") OR (g."goal" = 3 AND d."deposited"))
           AND (c."user_id" IS NULL OR (
                 c."sent_at" IS NULL AND c."attempts" < :maxAttempts
                 AND c."updated_at" <= now() - make_interval(mins => c."attempts" * :retryStep)))
