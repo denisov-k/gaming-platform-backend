@@ -52,6 +52,8 @@ async function start() {
   if (require('./services/Raffle').start()) console.log('Weekly prize draw is scheduled');
   // Messages from the bot: the hourly check for idle balances (services/Notifier).
   require('./services/Notifier').start();
+  // Sign-ups and deposits of players an ad brought, reported to the ad network.
+  if (require('./services/AdConversions').start()) console.log('Ad conversions are reported to AdsGram');
 
   startWalletListener().catch((error) => {
     Audit.log('wallet.listener.crashed', null, { error: error.message || String(error) });

@@ -356,6 +356,12 @@ let Index = {
         // Pause between collections when prices are read in the background.
         sweepPauseMs: Number(getEnv('GIFT_MARKET_SWEEP_PAUSE_MS', 2000)),
       },
+      // Reporting sign-ups and deposits of players brought by AdsGram back
+      // to it (services/AdConversions). Off without the account token.
+      adsgram: {
+        token: String(getEnv('ADSGRAM_TOKEN', '')).trim(),
+        apiBaseUrl: String(getEnv('ADSGRAM_API_BASE_URL', 'https://api.adsgram.ai')).replace(/\/+$/, ''),
+      },
       // Weekly prize draw for inviting friends (services/Raffle). One ticket
       // per invited friend who signed in through Telegram, deposited and bet
       // at least `friendMinWager`. The draw takes place only with at least

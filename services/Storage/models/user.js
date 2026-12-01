@@ -37,6 +37,20 @@ module.exports = (sequelize, Sequelize) => {
       type: Sequelize.STRING(64),
       allowNull: true
     },
+    // What the ad network's link said about itself; added by migration
+    // 024_ad-conversions. Used by services/AdConversions.
+    ad_campaign_id: {
+      type: Sequelize.STRING(16),
+      allowNull: true
+    },
+    ad_banner_id: {
+      type: Sequelize.STRING(32),
+      allowNull: true
+    },
+    ad_publisher_id: {
+      type: Sequelize.STRING(32),
+      allowNull: true
+    },
     balance: createMoneyColumn('balance', Sequelize),
     unclaimed_balance: createMoneyColumn('unclaimed_balance', Sequelize),
     // Still to be bet before the whole balance can be withdrawn (deposits by

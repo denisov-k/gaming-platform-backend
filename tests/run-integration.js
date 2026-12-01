@@ -3283,6 +3283,110 @@ async function main() {
     assert.ok(response.body.total.deposited >= 40);
   });
 
+  await runTest('ad link details are stored and conversions are reported to AdsGram once', async () => {
+    const Config = require('../services/Config');
+    const AdConversions = require('../services/AdConversions');
+    const { sign } = require('@tma.js/init-data-node');
+    const signInTelegram = (user, startParam) => http.request('/auth/telegram', {
+      method: 'POST',
+      json: { tgData: sign({ user, start_param: startParam }, Config.data.telegram.secret, new Date()) }
+    });
+    const userByTelegram = (telegramId) => Storage.db.user.findOne({ where: { telegram_id: telegramId } });
+
+    // The full link, one without banner and publisher, one whose campaign is
+    // not a number, a plain tag, and another network's tag with a campaign.
+    assert.equal((await signInTelegram({ id: 891001, first_name: 'Full' }, 'AdsGram-A__80699_1201_4410')).status, 200);
+    assert.equal((await signInTelegram({ id: 891002, first_name: 'Short' }, 'adsgram-a__80699')).status, 200);
+    assert.equal((await signInTelegram({ id: 891003, first_name: 'Raw' }, 'adsgram-a__campaign_1_2')).status, 200);
+    assert.equal((await signInTelegram({ id: 891004, first_name: 'Plain' }, 'adsgram-a')).status, 200);
+    assert.equal((await signInTelegram({ id: 891005, first_name: 'Other' }, 'othernet__77_1_2')).status, 200);
+
+    const full = await userByTelegram(891001);
+    assert.equal(full.source, 'adsgram-a', 'the source is the part before "__"');
+    assert.equal(full.ad_campaign_id, '80699');
+    assert.equal(full.ad_banner_id, '1201');
+    assert.equal(full.ad_publisher_id, '4410');
+    const short = await userByTelegram(891002);
+    assert.equal(short.source, 'adsgram-a');
+    assert.equal(short.ad_campaign_id, '80699');
+    assert.equal(short.ad_banner_id, null);
+    assert.equal(short.ad_publisher_id, null);
+    const raw = await userByTelegram(891003);
+    assert.equal(raw.source, 'adsgram-a');
+    assert.equal(raw.ad_campaign_id, null);
+    assert.equal((await userByTelegram(891004)).ad_campaign_id, null);
+    const other = await userByTelegram(891005);
+    assert.equal(other.source, 'othernet');
+    assert.equal(other.ad_campaign_id, '77');
+
+    const previous = { ...Config.data.adsgram };
+    const originalRequest = AdConversions.request;
+    const calls = [];
+    let failing = false;
+    AdConversions.request = async (call) => {
+      calls.push(`${call.telegramId}:${call.campaignId}:${call.goal}`);
+      return failing ? 500 : 200;
+    };
+    const mine = () => calls.filter((call) => call.startsWith('89100'));
+
+    try {
+      // Without the token nothing is sent.
+      Config.data.adsgram.token = '';
+      assert.equal(await AdConversions.tick(), 0);
+      assert.deepEqual(mine(), []);
+
+      // Sign-ups of the two players with a campaign; the other network's
+      // player and the ones without a campaign are not AdsGram's.
+      Config.data.adsgram.token = 'test-token';
+      await AdConversions.tick();
+      assert.deepEqual(mine(), ['891001:80699:1', '891002:80699:1']);
+
+      // Sent once.
+      await AdConversions.tick();
+      assert.equal(mine().length, 2);
+
+      // A pending deposit is not a deposit; an executed one is the first.
+      await Transactions.increase(full.id, 50, 'deposit', {}, false);
+      await AdConversions.tick();
+      assert.equal(mine().length, 2);
+      await Transactions.increase(full.id, 20, 'deposit_chain', {}, true);
+      await AdConversions.tick();
+      assert.deepEqual(mine().slice(2), ['891001:80699:2']);
+
+      // A failed request is kept for later and not counted as sent...
+      failing = true;
+      await Transactions.increase(full.id, 5, 'deposit', {}, true);
+      await AdConversions.tick();
+      assert.deepEqual(mine().slice(3), ['891001:80699:3']);
+      const [[failed]] = await Storage.db.sequelize.query(
+        'SELECT "attempts", "sent_at", "last_error" FROM "ad_conversions" WHERE "user_id" = :id AND "goal" = 3',
+        { replacements: { id: full.id } }
+      );
+      assert.equal(failed.attempts, 1);
+      assert.equal(failed.sent_at, null);
+      assert.equal(failed.last_error, 'HTTP 500');
+
+      // ...not at once, but after the pause.
+      failing = false;
+      await AdConversions.tick();
+      assert.equal(mine().length, 4);
+      await Storage.db.sequelize.query(
+        `UPDATE "ad_conversions" SET "updated_at" = now() - interval '1 hour' WHERE "user_id" = :id AND "goal" = 3`,
+        { replacements: { id: full.id } }
+      );
+      await AdConversions.tick();
+      assert.deepEqual(mine().slice(4), ['891001:80699:3']);
+
+      // Three goals and no more, however many deposits follow.
+      await Transactions.increase(full.id, 5, 'deposit', {}, true);
+      await AdConversions.tick();
+      assert.equal(mine().length, 5);
+    } finally {
+      AdConversions.request = originalRequest;
+      Object.assign(Config.data.adsgram, previous);
+    }
+  });
+
   await runTest('the bot answers /start with the 18+ warning and documents', async () => {
     const Config = require('../services/Config');
     const previousUrl = Config.data.publicAppUrl;

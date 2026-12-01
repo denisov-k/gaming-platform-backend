@@ -228,6 +228,9 @@ class AuthController {
       user = await createUser({
         telegram_id: tgUser.id,
         source: startParam.source || null,
+        ad_campaign_id: startParam.ad?.campaignId || null,
+        ad_banner_id: startParam.ad?.bannerId || null,
+        ad_publisher_id: startParam.ad?.publisherId || null,
         name: telegramName,
         telegram_username: telegramUsername,
         photo_url: tgUser.photo_url,
@@ -362,6 +365,13 @@ function buildTelegramName(tgUser) {
 //   "<invite>_<source>"    both, e.g. "x12_tgads-nov"; "_<source>" also works
 // A source tag is letters, digits, "-" and "_" (stored in lower case); a tag
 // of digits only, or "x" and digits, needs the leading "_".
+//
+// An ad network's link adds what it knows after "__":
+//   "<source>__<campaign id>_<banner id>_<publisher id>"
+// e.g. "adsgram-a__80699_1201_4410" (AdsGram fills these in from the macros
+// {campaign_id}, {banner_id} and {publisher_id}). The source stays
+// "adsgram-a"; the rest is kept for reporting conversions back to the
+// network (services/AdConversions). Banner and publisher may be missing.
 function parseStartParam(value) {
   const param = String(value || '').trim();
   const combined = /^(x?\d{1,12})?_(.+)$/.exec(param);
@@ -374,10 +384,21 @@ function parseStartParam(value) {
     result.referrerId = Number(invite);
   }
 
-  const tag = combined ? combined[2] : (result.referrerLinkId || result.referrerId ? '' : param);
+  const whole = combined ? combined[2] : (result.referrerLinkId || result.referrerId ? '' : param);
+  const split = whole.indexOf('__');
+  const tag = split > 0 ? whole.slice(0, split) : whole;
 
   if (/^[A-Za-z0-9_-]{1,64}$/.test(tag)) {
     result.source = tag.toLowerCase();
+
+    if (split > 0) {
+      const [campaignId, bannerId, ...publisher] = whole.slice(split + 2).split('_');
+      const id = (value) => (/^[A-Za-z0-9-]{1,32}$/.test(value || '') ? value : null);
+      // Without a campaign there is nothing to report to.
+      if (/^\d{1,16}$/.test(campaignId)) {
+        result.ad = { campaignId, bannerId: id(bannerId), publisherId: id(publisher.join('_')) };
+      }
+    }
   }
 
   return result;

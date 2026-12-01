@@ -43,6 +43,7 @@ function sequelize(Config) {
   db.marketCollection = require("./models/marketCollection.js")(sequelize, Sequelize);
   db.raffle = require("./models/raffle.js")(sequelize, Sequelize);
   db.analyticsEvent = require("./models/analyticsEvent.js")(sequelize, Sequelize);
+  db.adConversion = require("./models/adConversion.js")(sequelize, Sequelize);
   db.starsTopup = require("./models/starsTopup.js")(sequelize, Sequelize);
   db.depositAddress = require("./models/depositAddress.js")(sequelize, Sequelize);
   db.chainDeposit = require("./models/chainDeposit.js")(sequelize, Sequelize);
