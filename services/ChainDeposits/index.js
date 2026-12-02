@@ -158,7 +158,12 @@ class ChainDepositsService {
             if (!progress.more) break;
           }
         } catch (error) {
-          Audit.log('chain_deposit.scan_failed', null, { network: 'bsc', error: error.message || String(error) });
+          // The public node is several servers: one may be a few blocks
+          // behind the one that named the head. The cursor has not moved,
+          // so the next tick reads the same blocks again.
+          if (!/beyond current head/i.test(error?.message || '')) {
+            Audit.log('chain_deposit.scan_failed', null, { network: 'bsc', error: error.message || String(error) });
+          }
         }
       }
       if (this.available('tron')) {

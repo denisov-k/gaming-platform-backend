@@ -657,7 +657,9 @@ class GiftMarketService {
       });
       owned = (result?.gifts || []).filter((item) => item?.type === 'unique' && item.gift && !item.gift.is_burned);
     } catch (error) {
-      this.logFailure('player_gifts', error);
+      // Telegram does not know a player who never wrote to the bot (they
+      // opened the app straight from a link): expected, not a failure.
+      if (!/user not found/i.test(error?.message || '')) this.logFailure('player_gifts', error);
       return { gifts: [], visible: false };
     }
 

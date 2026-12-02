@@ -17,7 +17,7 @@ const CLIENT_EVENTS = new Set([
   // platform
   'app_open', 'tab_view', 'deposit_open', 'deposit_method', 'deposit_submit',
   'deposit_chain_copy', 'withdraw_open', 'raffle_view', 'raffle_invite', 'raffle_copy', 'raffle_how',
-  'task_start', 'language_change',
+  'task_start', 'language_change', 'write_access',
   // the crash game (forwarded by the platform)
   'onboarding_finish', 'demo_round', 'mode_switch', 'demo_hint_click',
 ]);
