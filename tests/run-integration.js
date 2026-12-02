@@ -1044,6 +1044,76 @@ async function main() {
     }
   });
 
+  await runTest('bot messages task pays once the bot may write to the player', async () => {
+    const allowed = await signUpUser(uniqueEmail('task-bot-allowed'));
+    const silent = await signUpUser(uniqueEmail('task-bot-silent'));
+    const emailOnly = await signUpUser(uniqueEmail('task-bot-email'));
+
+    await Storage.db.user.update({ telegram_id: 777040, bot_blocked_at: new Date() }, { where: { id: allowed.body.id } });
+    await Storage.db.user.update({ telegram_id: 777041 }, { where: { id: silent.body.id } });
+
+    const task = await Storage.db.task.create({
+      name: 'Bot messages test', link: '', reward: 0.25, type: 'bot_messages'
+    });
+
+    const originalCallBotApi = TelegramPayments.callBotApi.bind(TelegramPayments);
+    const calls = [];
+    let telegramDown = false;
+
+    TelegramPayments.callBotApi = async (method, payload) => {
+      assert.equal(method, 'sendChatAction');
+      calls.push(payload);
+
+      if (telegramDown) throw new Error('Bad Gateway');
+      if (payload.chat_id !== 777040) {
+        const error = new Error("Forbidden: bot can't initiate conversation with a user");
+        error.response = { description: "Forbidden: bot can't initiate conversation with a user" };
+        throw error;
+      }
+
+      return true;
+    };
+
+    const claim = (player) => http.request('/tasks/complete', {
+      method: 'POST',
+      cookie: player.sessionCookie,
+      json: { task_id: task.id }
+    });
+    const codeOf = (response) => response.body.details?.find((detail) => detail.path === 'code')?.message;
+
+    try {
+      // The bot may not write: no reward.
+      const silentClaim = await claim(silent);
+      assert.equal(silentClaim.status, 409);
+      assert.equal(codeOf(silentClaim), 'bot_not_allowed');
+      assert.equal((await Transactions.getBalanceState(silent.body.id)).balance, 100);
+
+      // No Telegram account: cannot be checked.
+      const emailClaim = await claim(emailOnly);
+      assert.equal(emailClaim.status, 409);
+      assert.equal(codeOf(emailClaim), 'telegram_required');
+
+      // Telegram does not answer: no reward, the player can retry later.
+      telegramDown = true;
+      const unverifiable = await claim(allowed);
+      assert.equal(unverifiable.status, 503);
+      assert.equal(codeOf(unverifiable), 'verification_unavailable');
+      telegramDown = false;
+
+      // Allowed: paid once, and the bot's reminders are on again.
+      const claims = await Promise.all([claim(allowed), claim(allowed), claim(allowed)]);
+      assert.equal(claims.filter((response) => response.status === 200).length, 1);
+      assert.equal(claims.filter((response) => codeOf(response) === 'already_completed').length, 2);
+      assert.equal((await Transactions.getBalanceState(allowed.body.id)).balance, 100.25);
+      assert.deepEqual(calls.at(-1), { chat_id: 777040, action: 'typing' });
+      assert.equal((await Storage.db.user.findByPk(allowed.body.id)).bot_blocked_at, null);
+    } finally {
+      TelegramPayments.callBotApi = originalCallBotApi;
+      await Storage.db.completedTask.destroy({ where: { task_id: task.id } });
+      await task.destroy();
+    }
+  });
+
   await runTest('weekly draw: tickets for friends who deposited and bet, roll-over, prize request', async () => {
     const Raffle = require('../services/Raffle');
     const GiftMarketService = require('../services/GiftMarket');

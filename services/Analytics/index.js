@@ -19,7 +19,7 @@ const CLIENT_EVENTS = new Set([
   'deposit_chain_copy', 'withdraw_open', 'raffle_view', 'raffle_invite', 'raffle_copy', 'raffle_how',
   'task_start', 'language_change', 'write_access',
   // the crash game (forwarded by the platform)
-  'onboarding_finish', 'demo_round', 'mode_switch', 'demo_hint_click',
+  'onboarding_finish', 'demo_round', 'mode_switch', 'demo_hint_click', 'write_access_hint',
 ]);
 const SOURCES = new Set(['platform', 'crash']);
 const MAX_PROPS = 8;

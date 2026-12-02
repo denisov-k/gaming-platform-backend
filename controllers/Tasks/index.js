@@ -14,6 +14,10 @@ const SUBSCRIBED_STATUSES = new Set(['creator', 'administrator', 'member']);
 // Telegram's answers that mean "this user is not in the chat".
 const NOT_A_MEMBER_ERRORS = /user not found|participant_id_invalid|member not found|user_not_participant/i;
 
+// Telegram's answers that mean "the bot may not write to this user": never
+// started, or blocked.
+const CANNOT_WRITE_ERRORS = /bot was blocked|can't initiate|chat not found|user is deactivated|forbidden/i;
+
 // Error codes the app shows its own messages for (see the Tasks component).
 function taskError(factory, message, code) {
   return AppError[factory](message, [{ path: 'code', message: code }]);
@@ -74,6 +78,10 @@ class TaskController {
       await this.verifyTelegramSubscription(user, task);
     }
 
+    if (task.type === 'bot_messages') {
+      await this.verifyBotMayWrite(user, task);
+    }
+
     // One reward per task and user, even for parallel requests: the user row
     // is locked while the completion is checked and recorded.
     await sequelize.transaction(async (transaction) => {
@@ -104,6 +112,33 @@ class TaskController {
 
       await Transactions.increase(userId, task.reward, 'task', { task_id: task.id }, true, transaction);
     });
+  }
+
+  // Asks Telegram whether the bot may write to the player, without writing
+  // anything: a "typing" status is refused exactly when a message would be.
+  async verifyBotMayWrite(user, task) {
+    if (!user.telegram_id) {
+      throw taskError('conflict', 'A Telegram account is required for this task', 'telegram_required');
+    }
+
+    try {
+      await require("../../services/TelegramPayments").callBotApi('sendChatAction', {
+        chat_id: Number(user.telegram_id),
+        action: 'typing',
+      });
+    } catch (error) {
+      const description = error.response?.description || error.description || error.message || String(error);
+
+      if (CANNOT_WRITE_ERRORS.test(description)) {
+        throw taskError('conflict', 'The bot may not write to the player', 'bot_not_allowed');
+      }
+
+      Audit.log('tasks.bot_messages_check_failed', null, { taskId: task.id, userId: user.id, error: description });
+      throw taskError('serviceUnavailable', 'This cannot be verified right now', 'verification_unavailable');
+    }
+
+    // Allowed: reminders that failed before may go out again.
+    await require("../../services/Notifier").unblock(user.telegram_id);
   }
 
   // Asks Telegram whether the player is in the task's channel. The bot has to

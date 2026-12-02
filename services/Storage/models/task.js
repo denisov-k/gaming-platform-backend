@@ -12,7 +12,7 @@ module.exports = (sequelize, Sequelize) => {
     },
     reward: createMoneyColumn('reward', Sequelize),
     type: {
-      type: Sequelize.ENUM('telegram', 'instagram', 'x', 'youtube'),
+      type: Sequelize.ENUM('telegram', 'instagram', 'x', 'youtube', 'bot_messages'),
       allowNull: false,
     }
   });
