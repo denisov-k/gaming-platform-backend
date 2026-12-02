@@ -101,6 +101,8 @@ const quoteSchema = z.object({
 
 router.get("/quote", quoteLimiter, validate(quoteSchema), asyncHandler(async (req, res) => {
   const result = await Pricing.getQuote(req.query.balanceAmount);
+  // What a first deposit of this size would bring on top.
+  result.first_deposit_bonus = await Transactions.getFirstDepositBonusOffer(req.user.id, req.query.balanceAmount);
   res.status(200).send(result);
 }));
 

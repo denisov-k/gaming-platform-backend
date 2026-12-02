@@ -1114,6 +1114,150 @@ async function main() {
     }
   });
 
+  await runTest('first deposit bonus: once, capped, wagered by bets that carry risk, taken back with a refund', async () => {
+    const Config = require('../services/Config');
+    const previous = { ...Config.data.firstDepositBonus };
+    Object.assign(Config.data.firstDepositBonus, { enabled: true, percent: 100, max: 10, wagerMultiplier: 5 });
+    Config.data.wagering.minCashoutMultiplier = 1.5;
+
+    const stateOf = async (id) => {
+      const user = await Storage.db.user.findByPk(id);
+      return { balance: Number(user.balance), wager: Number(user.wager_remaining) };
+    };
+    const bonusesOf = (id) => Storage.db.transaction.findAll({ where: { user_id: id, reason: 'bonus' } });
+    // The players of the tests start with a sign-up balance.
+    const start = 100;
+
+    try {
+      const small = await signUpUser(uniqueEmail('bonus-small'));
+      const big = await signUpUser(uniqueEmail('bonus-big'));
+      const waiting = await signUpUser(uniqueEmail('bonus-waiting'));
+      const gifted = await signUpUser(uniqueEmail('bonus-gifted'));
+      const stars = await signUpUser(uniqueEmail('bonus-stars'));
+
+      // The offer, as the deposit form asks for it.
+      const offer = await http.request('/transactions/quote?balanceAmount=5', { cookie: small.sessionCookie });
+      assert.equal(offer.status, 200);
+      assert.deepEqual(offer.body.first_deposit_bonus, {
+        available: true, percent: 100, max: 10, wager_multiplier: 5, min_cashout_multiplier: 1.5, amount: 5,
+      });
+      const capped = await http.request('/transactions/quote?balanceAmount=50', { cookie: small.sessionCookie });
+      assert.equal(capped.body.first_deposit_bonus.amount, 10);
+
+      // A first deposit of 5 brings 5 on top, to be bet five times over.
+      const first = await Transactions.increase(small.body.id, 5, 'deposit_cryptobot', {}, true);
+      assert.equal(first.balance, start + 10, 'the balance returned includes the bonus');
+      assert.deepEqual(await stateOf(small.body.id), { balance: start + 10, wager: 25 });
+      const [bonus] = await bonusesOf(small.body.id);
+      assert.equal(Number(bonus.amount), 5);
+      assert.equal(bonus.reason_data.kind, 'first_deposit');
+      assert.equal(bonus.reason_data.deposit_id, first.transaction.id);
+
+      // The second deposit brings nothing, and the offer is gone.
+      await Transactions.increase(small.body.id, 20, 'deposit', {}, true);
+      assert.deepEqual(await stateOf(small.body.id), { balance: start + 30, wager: 25 });
+      assert.equal((await bonusesOf(small.body.id)).length, 1);
+      const gone = await http.request('/transactions/quote?balanceAmount=5', { cookie: small.sessionCookie });
+      assert.equal(gone.body.first_deposit_bonus.available, false);
+      assert.equal(gone.body.first_deposit_bonus.amount, 0);
+
+      // The bonus cannot leave before it is bet: the withdrawal form is told
+      // how much is still to be bet (the refusal itself is checked with the
+      // gift deposits, which use the same number).
+      const options = await http.request('/transactions/withdraw/options', { cookie: small.sessionCookie });
+      assert.equal(options.body.wager_remaining, 25);
+
+      // A large deposit: the bonus stops at the cap.
+      await Transactions.increase(big.body.id, 50, 'deposit_chain', {}, true);
+      assert.deepEqual(await stateOf(big.body.id), { balance: start + 60, wager: 50 });
+
+      // A deposit that waits for its payment brings the bonus when it comes in,
+      // not when it is asked for.
+      const pending = await Transactions.increase(waiting.body.id, 4, 'deposit_cryptobot', { status: 'pending' }, false);
+      assert.deepEqual(await stateOf(waiting.body.id), { balance: start, wager: 0 });
+      await Transactions.applyPendingDepositById(pending.transaction.id);
+      assert.deepEqual(await stateOf(waiting.body.id), { balance: start + 8, wager: 20 });
+      // Applied twice: nothing more.
+      await Transactions.applyPendingDepositById(pending.transaction.id);
+      assert.deepEqual(await stateOf(waiting.body.id), { balance: start + 8, wager: 20 });
+
+      // A deposit by gift brings no bonus (it has its own wagering) and does
+      // not use up the first money deposit.
+      await Transactions.increase(gifted.body.id, 30, 'deposit_gift', {}, true);
+      assert.equal((await bonusesOf(gifted.body.id)).length, 0);
+      const giftWager = (await stateOf(gifted.body.id)).wager;
+      await Transactions.increase(gifted.body.id, 3, 'deposit_wallet', {}, true);
+      assert.deepEqual(await stateOf(gifted.body.id), { balance: start + 36, wager: giftWager + 15 });
+
+      // Wagering. A lost bet counts.
+      const bet = (play, amount) => Transactions.applyReferencedEntry({
+        userId: small.body.id, amount, type: 'decrease', reason: 'purchase', reference: `crash:bet:${play}`, requireFunds: true,
+      });
+      const win = (play, amount) => Transactions.applyReferencedEntry({
+        userId: small.body.id, amount, type: 'increase', reason: 'win', reference: `crash:win:${play}`,
+      });
+      await bet('bonus-lost', 5);
+      assert.equal((await stateOf(small.body.id)).wager, 20);
+
+      // Cashed out at 2x: counts. At exactly 1.5x: counts.
+      await bet('bonus-2x', 4);
+      await win('bonus-2x', 8);
+      assert.equal((await stateOf(small.body.id)).wager, 16);
+      await bet('bonus-edge', 0.1);
+      await win('bonus-edge', 0.15);
+      assert.equal((await stateOf(small.body.id)).wager, 15.9);
+
+      // Cashed out at 1.2x: next to no risk, so it does not count - and the
+      // win reported twice gives it back once.
+      await bet('bonus-safe', 10);
+      assert.equal((await stateOf(small.body.id)).wager, 5.9);
+      await win('bonus-safe', 12);
+      await win('bonus-safe', 12);
+      assert.equal((await stateOf(small.body.id)).wager, 15.9);
+
+      // A bet the game returns (a cancelled round) does not count either.
+      await bet('bonus-void', 3);
+      assert.equal((await stateOf(small.body.id)).wager, 12.9);
+      await Transactions.applyReferencedEntry({
+        userId: small.body.id, amount: 3, type: 'increase', reason: 'return',
+        reference: 'crash:refund:bonus-void', reverses: 'crash:bet:bonus-void',
+      });
+      assert.equal((await stateOf(small.body.id)).wager, 15.9);
+
+      // A bet larger than what is left covers only what is left; cashed out
+      // low, it gives back that much and no more.
+      await bet('bonus-over', 15.9);
+      await bet('bonus-over-2', 6);
+      assert.equal((await stateOf(small.body.id)).wager, 0);
+      await win('bonus-over-2', 6.6);
+      assert.equal((await stateOf(small.body.id)).wager, 0, 'that bet had covered nothing');
+      await win('bonus-over', 16);
+      assert.equal((await stateOf(small.body.id)).wager, 15.9);
+
+      // A Stars deposit that is refunded takes its bonus along.
+      const starsDeposit = await Transactions.increase(stars.body.id, 6, 'deposit', { telegram_payment_charge_id: 'bonus-charge-1' }, true);
+      assert.deepEqual(await stateOf(stars.body.id), { balance: start + 12, wager: 30 });
+      const refund = await Transactions.applyStarsRefund({ chargeId: 'bonus-charge-1', stars: 400 });
+      assert.equal(refund.status, 'applied');
+      assert.equal(refund.balance, start);
+      assert.deepEqual(await stateOf(stars.body.id), { balance: start, wager: 0 });
+      assert.ok((await bonusesOf(stars.body.id))[0].reason_data.revoked_at);
+      assert.equal((await Transactions.applyStarsRefund({ chargeId: 'bonus-charge-1', stars: 400 })).status, 'duplicate');
+      assert.deepEqual(await stateOf(stars.body.id), { balance: start, wager: 0 });
+      assert.ok(starsDeposit.transaction.id);
+
+      // Switched off: a first deposit brings nothing.
+      Config.data.firstDepositBonus.enabled = false;
+      const off = await signUpUser(uniqueEmail('bonus-off'));
+      await Transactions.increase(off.body.id, 5, 'deposit_cryptobot', {}, true);
+      assert.deepEqual(await stateOf(off.body.id), { balance: start + 5, wager: 0 });
+      const offOffer = await http.request('/transactions/quote?balanceAmount=5', { cookie: off.sessionCookie });
+      assert.equal(offOffer.body.first_deposit_bonus.available, false);
+    } finally {
+      Object.assign(Config.data.firstDepositBonus, previous);
+    }
+  });
+
   await runTest('weekly draw: tickets for friends who deposited and bet, roll-over, prize request', async () => {
     const Raffle = require('../services/Raffle');
     const GiftMarketService = require('../services/GiftMarket');

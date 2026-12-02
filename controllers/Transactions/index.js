@@ -40,6 +40,25 @@ const UNCLAIMED_REASONS = ['rakeback', 'agency'];
 // A bet in a game, and a deposit by gift (see applyWager).
 const BET_REASON = 'purchase';
 const GIFT_DEPOSIT_REASON = 'deposit_gift';
+// What a game pays back: a win, and a bet returned (a cancelled round).
+const WIN_REASON = 'win';
+const BET_RETURN_REASON = 'return';
+// The bonus on a first deposit, and the deposits that bring it (money, not
+// gifts). Named apart from "deposit...": reports count deposits by reason.
+const BONUS_REASON = 'bonus';
+const BONUS_REVOKED_REASON = 'bonus_revoked';
+const FIRST_DEPOSIT_BONUS = 'first_deposit';
+const BONUS_DEPOSIT_REASONS = [DEPOSIT_REASON, WALLET_DEPOSIT_REASON, CRYPTOBOT_DEPOSIT_REASON, 'deposit_chain'];
+
+const roundMoney = (value) => Math.round(Number(value) * 100) / 100;
+
+function BonusConfig() {
+  return require('../../services/Config').data.firstDepositBonus || {};
+}
+
+function WageringConfig() {
+  return require('../../services/Config').data.wagering || {};
+}
 
 function GiftMarketConfig() {
   return require('../../services/Config').data.giftMarket;
@@ -902,7 +921,7 @@ class TransactionsController {
         throw AppError.conflict('The balance is insufficient');
       }
 
-      // What came in as a gift has to be bet before it can leave.
+      // What came in as a gift or as a bonus has to be bet before it can leave.
       const wagerRemaining = Number(user.wager_remaining || 0);
       if (wagerRemaining > 0 && normalizedValue > user.balance - wagerRemaining) {
         throw AppError.conflict(
@@ -1114,6 +1133,12 @@ class TransactionsController {
         telegram_payment_charge_id: String(chargeId),
         refunded_stars: stars ?? null,
       }, true, dbTransaction);
+
+      // The bonus that came with this deposit goes with it.
+      if (await this.revokeFirstDepositBonus(deposit, dbTransaction)) {
+        const state = await this.getBalanceState(deposit.user_id, dbTransaction);
+        return { status: 'applied', userId: deposit.user_id, amount: Number(deposit.amount), balance: state.balance };
+      }
 
       return { status: 'applied', userId: deposit.user_id, amount: Number(deposit.amount), balance: result.balance };
     });
@@ -1363,7 +1388,7 @@ class TransactionsController {
   // A game server's balance change, applied at most once per reference
   // ("crash:bet:<play id>"). A repeated call - a retry after a timeout, a
   // recovery after a restart - changes nothing and reports `replayed`.
-  async applyReferencedEntry({ userId, amount, type, reason, reference, requireFunds = false }) {
+  async applyReferencedEntry({ userId, amount, type, reason, reference, reverses = null, requireFunds = false }) {
     return sequelize.transaction(async (dbTransaction) => {
       // Serialises requests with the same reference, so the check below and
       // the insert cannot interleave (the unique index backs this up).
@@ -1391,7 +1416,7 @@ class TransactionsController {
         amount,
         type,
         reason,
-        reasonData: { reference },
+        reasonData: { reference, ...(reverses ? { reverses } : {}) },
         executed: true,
         t: dbTransaction,
         requireFunds,
@@ -1438,7 +1463,11 @@ class TransactionsController {
         );
 
       if (transaction.executed_at) {
-        await this.applyWager(userId, reason, type, normalizedAmount, dbTransaction);
+        await this.applyWager(userId, reason, type, normalizedAmount, dbTransaction, transaction);
+
+        if (await this.grantFirstDepositBonus(transaction, dbTransaction)) {
+          return { transaction, ...(await this.getBalanceState(userId, dbTransaction)) };
+        }
       }
 
       return {
@@ -1465,12 +1494,121 @@ class TransactionsController {
 
     await transaction.save({ transaction: dbTransaction });
 
-    return this.applyBalanceDelta(
+    const balanceState = await this.applyBalanceDelta(
       transaction.user_id,
       signedAmount,
       wasUnclaimed ? -signedAmount : 0,
       dbTransaction
     );
+
+    // A deposit that waited for its payment has now come in.
+    if (await this.grantFirstDepositBonus(transaction, dbTransaction)) {
+      return this.getBalanceState(transaction.user_id, dbTransaction);
+    }
+
+    return balanceState;
+  }
+
+  // The bonus a first deposit of this size brings (0: none).
+  firstDepositBonusFor(amount) {
+    const config = BonusConfig();
+    if (!config.enabled || !(config.percent > 0) || !(config.max > 0)) return 0;
+    return Math.min(roundMoney((Number(amount) || 0) * config.percent / 100), config.max);
+  }
+
+  // Whether the player has had a money deposit or the bonus already.
+  // `exceptId`: the deposit being credited right now.
+  async hasFirstDepositBehind(userId, t, exceptId = null) {
+    const earlier = await Transaction.count({
+      where: {
+        user_id: userId,
+        ...(exceptId ? { id: { [Op.ne]: exceptId } } : {}),
+        [Op.or]: [
+          { reason: BONUS_REASON },
+          { reason: { [Op.in]: BONUS_DEPOSIT_REASONS }, type: 'increase', executed_at: { [Op.ne]: null } },
+        ],
+      },
+      transaction: t,
+    });
+    return earlier > 0;
+  }
+
+  // For the deposit form: what the player would get on top of this amount.
+  async getFirstDepositBonusOffer(userId, amount) {
+    const config = BonusConfig();
+    const available = Boolean(config.enabled) && !(await this.hasFirstDepositBehind(userId));
+    return {
+      available,
+      percent: config.percent || 0,
+      max: config.max || 0,
+      wager_multiplier: config.wagerMultiplier || 0,
+      min_cashout_multiplier: WageringConfig().minCashoutMultiplier || 0,
+      amount: available ? this.firstDepositBonusFor(amount) : 0,
+    };
+  }
+
+  // Credits the bonus with a player's first money deposit and sets what has
+  // to be bet before it can leave. The caller holds the user row lock, so
+  // two deposits arriving together cannot both be the first. Returns the
+  // bonus transaction, or null when there is none.
+  async grantFirstDepositBonus(deposit, dbTransaction) {
+    if (deposit.type !== 'increase' || !deposit.executed_at || !BONUS_DEPOSIT_REASONS.includes(deposit.reason)) {
+      return null;
+    }
+
+    const bonus = this.firstDepositBonusFor(deposit.amount);
+    if (!(bonus > 0) || await this.hasFirstDepositBehind(deposit.user_id, dbTransaction, deposit.id)) {
+      return null;
+    }
+
+    const config = BonusConfig();
+    const wager = roundMoney(bonus * (config.wagerMultiplier || 0));
+    const { transaction } = await this.createLedgerEntry({
+      userId: deposit.user_id,
+      amount: bonus,
+      type: 'increase',
+      reason: BONUS_REASON,
+      reasonData: { kind: FIRST_DEPOSIT_BONUS, deposit_id: deposit.id, percent: config.percent, wager },
+      executed: true,
+      t: dbTransaction,
+    });
+
+    if (wager > 0) {
+      await this.changeWagerRemaining(deposit.user_id, wager, dbTransaction);
+    }
+
+    Audit.log('bonus.first_deposit.granted', null, {
+      userId: deposit.user_id, depositId: deposit.id, deposit: Number(deposit.amount), bonus, wager,
+    });
+    return transaction;
+  }
+
+  // Takes a first deposit bonus back with its deposit (a refunded Stars
+  // payment): the bonus leaves the balance and its wagering is dropped.
+  async revokeFirstDepositBonus(deposit, dbTransaction) {
+    const bonus = await Transaction.findOne({
+      where: {
+        user_id: deposit.user_id,
+        reason: BONUS_REASON,
+        [Op.and]: [Sequelize.where(Sequelize.literal(`("reason_data"->>'deposit_id')`), String(deposit.id))],
+      },
+      transaction: dbTransaction,
+      lock: dbTransaction.LOCK.UPDATE,
+    });
+
+    if (!bonus || bonus.reason_data?.revoked_at) return null;
+
+    bonus.reason_data = { ...bonus.reason_data, revoked_at: new Date().toISOString() };
+    bonus.changed('reason_data', true);
+    await bonus.save({ transaction: dbTransaction });
+
+    await this.decrease(deposit.user_id, bonus.amount, BONUS_REVOKED_REASON, {
+      bonus_id: bonus.id, deposit_id: deposit.id,
+    }, true, dbTransaction);
+    await this.changeWagerRemaining(deposit.user_id, -(Number(bonus.reason_data?.wager) || 0), dbTransaction);
+
+    Audit.log('bonus.first_deposit.revoked', null, { userId: deposit.user_id, depositId: deposit.id, bonus: Number(bonus.amount) });
+    return bonus;
   }
 
   async collect(userId) {
@@ -1562,27 +1700,71 @@ class TransactionsController {
     });
   }
 
-  // Wagering (users.wager_remaining): a deposit by gift adds what has to be
-  // bet before it can be withdrawn; a bet takes off what it covers.
-  async applyWager(userId, reason, type, amount, t) {
-    let sql = null;
-    let delta = 0;
-
+  // Wagering (users.wager_remaining): a deposit by gift and a first deposit
+  // bonus add what has to be bet before it can be withdrawn; a bet takes off
+  // what it covers. A bet counts when it is lost or cashed out at the
+  // configured multiplier or above: one cashed out lower, or returned by the
+  // game, gives back what it took off (kept on the bet as `wagered`).
+  // The caller holds the user row lock.
+  async applyWager(userId, reason, type, amount, t, transaction = null) {
     if (reason === GIFT_DEPOSIT_REASON && type === 'increase') {
-      delta = Number(amount) * Math.max(Number(GiftMarketConfig().depositWagerMultiplier) || 0, 0);
-      sql = `"wager_remaining" + CAST(:delta AS DECIMAL(18, 2))`;
-    } else if (reason === BET_REASON && type === 'decrease') {
-      delta = Number(amount);
-      sql = `GREATEST("wager_remaining" - CAST(:delta AS DECIMAL(18, 2)), 0)`;
-    }
-
-    if (!sql || !(delta > 0)) {
+      const delta = Number(amount) * Math.max(Number(GiftMarketConfig().depositWagerMultiplier) || 0, 0);
+      if (delta > 0) await this.changeWagerRemaining(userId, delta, t);
       return;
     }
 
+    if (reason === BET_REASON && type === 'decrease') {
+      const covered = roundMoney(Math.min(Number(amount), await this.getWagerRemaining(userId, t)));
+      if (!(covered > 0)) return;
+
+      await this.changeWagerRemaining(userId, -covered, t);
+      if (transaction) {
+        transaction.reason_data = { ...transaction.reason_data, wagered: covered };
+        transaction.changed('reason_data', true);
+        await transaction.save({ transaction: t });
+      }
+      return;
+    }
+
+    if (type !== 'increase' || !transaction) return;
+
+    // What the game pays back for a bet: "crash:win:<play>" answers
+    // "crash:bet:<play>"; a return names the bet it reverses.
+    const reference = String(transaction.reason_data?.reference || '');
+    let betReference = null;
+    let counts = true;
+
+    if (reason === BET_RETURN_REASON && transaction.reason_data?.reverses) {
+      betReference = String(transaction.reason_data.reverses);
+      counts = false;
+    } else if (reason === WIN_REASON && /:win:/.test(reference)) {
+      betReference = reference.replace(':win:', ':bet:');
+    }
+
+    if (!betReference) return;
+
+    const bet = await this.findByReference(betReference, t);
+    const wagered = Number(bet?.reason_data?.wagered) || 0;
+    if (!bet || bet.user_id !== userId || !(wagered > 0) || bet.reason_data?.wager_returned) return;
+
+    if (counts) {
+      const minMultiplier = Number(WageringConfig().minCashoutMultiplier) || 0;
+      const multiplier = Number(bet.amount) > 0 ? Number(amount) / Number(bet.amount) : 0;
+      // To the cent, as the amounts are: 1.5x of a bet of 0.10 is 0.15.
+      if (!(minMultiplier > 0) || multiplier >= minMultiplier - 1e-9) return;
+    }
+
+    bet.reason_data = { ...bet.reason_data, wager_returned: true };
+    bet.changed('reason_data', true);
+    await bet.save({ transaction: t });
+    await this.changeWagerRemaining(userId, wagered, t);
+  }
+
+  async changeWagerRemaining(userId, delta, t) {
+    if (!delta) return;
     await sequelize.query(
-      `UPDATE "users" SET "wager_remaining" = ${sql} WHERE "id" = :userId;`,
-      { replacements: { userId, delta: delta.toFixed(2) }, transaction: t }
+      `UPDATE "users" SET "wager_remaining" = GREATEST("wager_remaining" + CAST(:delta AS DECIMAL(18, 2)), 0) WHERE "id" = :userId;`,
+      { replacements: { userId, delta: Number(delta).toFixed(2) }, transaction: t }
     );
   }
 

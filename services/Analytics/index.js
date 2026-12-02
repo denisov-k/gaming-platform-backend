@@ -20,7 +20,7 @@ const CLIENT_EVENTS = new Set([
   'task_start', 'language_change', 'write_access',
   // the crash game (forwarded by the platform)
   'onboarding_finish', 'demo_round', 'mode_switch', 'demo_hint_click', 'write_access_hint',
-  'game_loaded', 'onboarding_step', 'first_visit',
+  'game_loaded', 'onboarding_step', 'first_visit', 'bonus_offer',
 ]);
 const SOURCES = new Set(['platform', 'crash']);
 const MAX_PROPS = 8;

@@ -356,6 +356,23 @@ let Index = {
         // Pause between collections when prices are read in the background.
         sweepPauseMs: Number(getEnv('GIFT_MARKET_SWEEP_PAUSE_MS', 2000)),
       },
+      // A bonus on a player's first deposit (controllers/Transactions): a share
+      // of the deposit on top, up to `max`. The bonus has to be bet
+      // `wagerMultiplier` times before it can leave (users.wager_remaining).
+      // Deposits by gift bring none: they have a wagering rule of their own.
+      // Off in tests unless a test turns it on.
+      firstDepositBonus: {
+        enabled: getBooleanEnv('FIRST_DEPOSIT_BONUS_ENABLED', ENV_CURRENT !== 'test'),
+        percent: Math.max(Number(getEnv('FIRST_DEPOSIT_BONUS_PERCENT', 100)) || 0, 0),
+        max: Math.max(Number(getEnv('FIRST_DEPOSIT_BONUS_MAX', 10)) || 0, 0),
+        wagerMultiplier: Math.max(Number(getEnv('FIRST_DEPOSIT_BONUS_WAGER', 5)) || 0, 0),
+      },
+      // Which bets count toward wagering: lost ones, and those cashed out at
+      // this multiplier or above. A bet cashed out lower (1.01x, say) carries
+      // next to no risk and would let a bonus be "bet" for free.
+      wagering: {
+        minCashoutMultiplier: Math.max(Number(getEnv('WAGER_MIN_CASHOUT', 1.5)) || 0, 0),
+      },
       // Reporting sign-ups and deposits of players brought by AdsGram back
       // to it (services/AdConversions). Off without the account token.
       adsgram: {

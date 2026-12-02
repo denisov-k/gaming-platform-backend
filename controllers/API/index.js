@@ -93,6 +93,7 @@ class APIController {
         type: type === 'purchase' ? 'decrease' : 'increase',
         reason: type,
         reference,
+        reverses: reverses || null,
         requireFunds: type === 'purchase',
       });
 

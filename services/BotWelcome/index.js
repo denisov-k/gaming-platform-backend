@@ -18,6 +18,7 @@ const TEXTS = {
       '',
       '<i>🔞 18+. Игра на реальные деньги: ставьте только то, что готовы потерять. Открывая приложение, вы подтверждаете, что вам есть 18 лет и азартные игры разрешены в вашей стране, и принимаете {terms} и {privacy}.</i>',
     ].join('\n'),
+    bonus: '🎁 Бонус +{percent}% к первому пополнению, до {max} $',
     terms: 'Условия использования',
     privacy: 'Политику конфиденциальности',
     button: '🚀 Играть',
@@ -33,6 +34,7 @@ const TEXTS = {
       '',
       '<i>🔞 18+. Гра на реальні гроші: ставте лише те, що готові втратити. Відкриваючи застосунок, ви підтверджуєте, що вам виповнилося 18 років і азартні ігри дозволені у вашій країні, та приймаєте {terms} і {privacy}.</i>',
     ].join('\n'),
+    bonus: '🎁 Бонус +{percent}% до першого поповнення, до {max} $',
     terms: 'Умови використання',
     privacy: 'Політику конфіденційності',
     button: '🚀 Грати',
@@ -48,6 +50,7 @@ const TEXTS = {
       '',
       '<i>🔞 18+. Oʻyin haqiqiy pulga oʻynaladi: faqat yoʻqotishga tayyor boʻlgan pulingizni tiking. Ilovani ochish orqali siz 18 yoshga toʻlganingizni va mamlakatingizda qimor oʻyinlariga ruxsat berilganini tasdiqlaysiz hamda {terms} va {privacy}ni qabul qilasiz.</i>',
     ].join('\n'),
+    bonus: '🎁 Birinchi toʻldirishga +{percent}% bonus, {max} $ gacha',
     terms: 'Foydalanish shartlari',
     privacy: 'Maxfiylik siyosati',
     button: '🚀 Oʻynash',
@@ -63,6 +66,7 @@ const TEXTS = {
       '',
       '<i>🔞 For adults 18+ only. Real-money games: only bet what you can afford to lose. By opening the app you confirm that you are 18 or older and that gambling is legal where you are, and you accept the {terms} and the {privacy}.</i>',
     ].join('\n'),
+    bonus: '🎁 Bonus +{percent}% on your first deposit, up to {max} $',
     terms: 'Terms of Use',
     privacy: 'Privacy Policy',
     button: '🚀 Play',
@@ -87,7 +91,17 @@ function buildWelcome(languageCode) {
   const base = appUrl();
   const link = (path, label) => (base ? `<a href="${base}${path}">${label}</a>` : label);
 
-  const text = texts.body
+  // The first deposit bonus, while it is on: its own line after the ways
+  // to deposit (the line that starts with the gem).
+  const bonus = Config.firstDepositBonus || {};
+  const bonusLine = bonus.enabled && bonus.percent > 0 && bonus.max > 0
+    ? texts.bonus.replace('{percent}', String(bonus.percent)).replace('{max}', String(bonus.max))
+    : null;
+  const body = bonusLine
+    ? texts.body.split('\n').flatMap((line) => (line.startsWith('💎') ? [line, bonusLine] : [line])).join('\n')
+    : texts.body;
+
+  const text = body
     .replace('{brand}', escapeHtml(Config.brandName || 'Podarix'))
     .replace('{terms}', link('/legal/terms.html', texts.terms))
     .replace('{privacy}', link('/legal/privacy.html', texts.privacy));
