@@ -20,14 +20,15 @@ const CLIENT_EVENTS = new Set([
   'task_start', 'language_change', 'write_access',
   // the crash game (forwarded by the platform)
   'onboarding_finish', 'demo_round', 'mode_switch', 'demo_hint_click', 'write_access_hint',
-  'game_loaded', 'onboarding_step', 'first_visit', 'bonus_offer',
+  'game_loaded', 'onboarding_step', 'first_visit', 'bonus_offer', 'scene_frame',
 ]);
 const SOURCES = new Set(['platform', 'crash']);
-const MAX_PROPS = 8;
+// game_loaded carries the stages of the start and the device: a dozen.
+const MAX_PROPS = 12;
 const DEPOSIT_REASONS = ['deposit', 'deposit_wallet', 'deposit_cryptobot', 'deposit_gift', 'deposit_chain'];
 const DAY_MS = 86_400_000;
 
-// Up to 8 short scalar values; nothing nested, nothing long.
+// Up to MAX_PROPS short scalar values; nothing nested, nothing long.
 function cleanProps(props) {
   if (!props || typeof props !== 'object' || Array.isArray(props)) return {};
   const clean = {};
