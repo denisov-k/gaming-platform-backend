@@ -1,4 +1,5 @@
 const axios = require('axios');
+const https = require('https');
 
 const Config = require('../Config').data;
 const Transactions = require('../../controllers/Transactions');
@@ -248,6 +249,9 @@ class CryptoBotPaymentsService {
       this.transport = axios.create({
         baseURL: Config.cryptoBot.apiBaseUrl,
         timeout: 30000,
+        // Crypto Pay's IP allowlist takes IPv4 addresses only, so a request
+        // that leaves over IPv6 is refused with IP_UNALLOWED.
+        httpsAgent: new https.Agent({ family: 4, keepAlive: true }),
         headers: {
           'Crypto-Pay-API-Token': Config.cryptoBot.token,
         }
