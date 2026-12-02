@@ -1,5 +1,6 @@
 // Messages from the bot to players: tickets and results of the weekly draw,
-// withdrawals, and a rare reminder about money left on the balance.
+// withdrawals, a rare reminder about money left on the balance, and the
+// daily one about the box of the day.
 //
 // A bot can write only to people who started it. When Telegram refuses
 // (never started, blocked) the player is marked (users.bot_blocked_at) and
@@ -23,6 +24,11 @@ const REMIND_MIN_BALANCE = 1;
 const REMIND_HOURS_UTC = [9, 17];
 const REMIND_CHECK_MS = 60 * 60_000;
 const REMIND_BATCH = 200;
+// The box of the day (controllers/DailyBox): one message a day to those who
+// opened a box on one of the last BOX_REMIND_DAYS days and have not opened
+// today's. Whoever stops opening stops being reminded.
+const BOX_REMIND_DAYS = 3;
+const BOX_REMIND_BATCH = 500;
 
 const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -138,6 +144,12 @@ const MESSAGES = {
     uz: (p) => `✅ Hisobingiz toʻldirildi: <b>${money(p.amount)} $</b> (${p.usdt} USDT). Omad!`,
     en: (p) => `✅ Deposit credited: <b>${money(p.amount)} $</b> (${p.usdt} USDT). Good luck!`,
   },
+  daily_box_reminder: {
+    ru: () => `🎁 Коробка дня ждёт: внутри приз на игру, до <b>5 $</b>. Сегодняшняя сгорит в полночь по Москве.`,
+    uk: () => `🎁 Коробка дня чекає: усередині приз на гру, до <b>5 $</b>. Сьогоднішня згорить опівночі за Москвою.`,
+    uz: () => `🎁 Kun qutisi kutmoqda: ichida oʻyin uchun sovgʻa, <b>5 $</b> gacha. Bugungisi Moskva vaqti bilan yarim tunda yoʻqoladi.`,
+    en: () => `🎁 The box of the day is waiting: a prize to play with inside, up to <b>5 $</b>. Today's is gone at midnight Moscow time.`,
+  },
   balance_reminder: {
     ru: (p) => `🚀 На вашем балансе <b>${money(p.balance)} $</b>. Ракета уже на старте — заходите сыграть.`,
     uk: (p) => `🚀 На вашому балансі <b>${money(p.balance)} $</b>. Ракета вже на старті — заходьте зіграти.`,
@@ -147,10 +159,10 @@ const MESSAGES = {
 };
 
 const BUTTONS = {
-  ru: { open: 'Открыть', promo: 'Пригласить друзей', wallet: 'Кошелёк', play: 'Играть' },
-  uk: { open: 'Відкрити', promo: 'Запросити друзів', wallet: 'Гаманець', play: 'Грати' },
-  uz: { open: 'Ochish', promo: 'Doʻstlarni taklif qilish', wallet: 'Hamyon', play: 'Oʻynash' },
-  en: { open: 'Open', promo: 'Invite friends', wallet: 'Wallet', play: 'Play' },
+  ru: { open: 'Открыть', promo: 'Пригласить друзей', wallet: 'Кошелёк', play: 'Играть', box: 'Открыть коробку' },
+  uk: { open: 'Відкрити', promo: 'Запросити друзів', wallet: 'Гаманець', play: 'Грати', box: 'Відкрити коробку' },
+  uz: { open: 'Ochish', promo: 'Doʻstlarni taklif qilish', wallet: 'Hamyon', play: 'Oʻynash', box: 'Qutini ochish' },
+  en: { open: 'Open', promo: 'Invite friends', wallet: 'Wallet', play: 'Play', box: 'Open the box' },
 };
 
 // The languages the apps and the bot speak (the same set as the apps' i18n
@@ -265,9 +277,11 @@ class NotifierService {
 
   start() {
     if (!this.enabled || this.reminderTimer) return;
-    const run = () => this.remindIdle().catch((error) => {
-      Audit.log('notifier.reminders_failed', null, { error: error.message || String(error) });
-    });
+    const failed = (error) => Audit.log('notifier.reminders_failed', null, { error: error.message || String(error) });
+    const run = () => {
+      this.remindIdle().catch(failed);
+      this.remindDailyBox().catch(failed);
+    };
     this.reminderTimer = setInterval(run, REMIND_CHECK_MS);
     this.reminderTimer.unref?.();
   }
@@ -312,6 +326,49 @@ class NotifierService {
     return rows.length;
   }
 }
+
+// ---- the box of the day ----------------------------------------------------
+
+// From the configured hour (dailyBox.remindHourUtc: the afternoon in Moscow)
+// to the end of the day, to everybody who opened a box lately and not
+// today's. One message a day each: users.box_reminded_on is set first, in a
+// statement that only one server wins.
+NotifierService.prototype.remindDailyBox = async function remindDailyBox(now = new Date()) {
+  const config = Config.dailyBox || {};
+  if (!config.enabled || !(Number(config.remindHourUtc) >= 0)) return 0;
+
+  const DailyBox = require('../../controllers/DailyBox');
+  const today = DailyBox.dayOf(now);
+  // Not before the hour, by the clock of the day's time zone.
+  const offset = Number(config.utcOffsetHours) || 0;
+  const localHour = new Date(now.getTime() + offset * 3600_000).getUTCHours();
+  const remindLocalHour = (((Number(config.remindHourUtc) + offset) % 24) + 24) % 24;
+  if (localHour < remindLocalHour) return 0;
+
+  const since = DailyBox.dayOf(new Date(now.getTime() - BOX_REMIND_DAYS * 86_400_000));
+  const [rows] = await sequelize.query(
+    `UPDATE "users" u SET "box_reminded_on" = :today
+      WHERE u."id" IN (
+        SELECT c."id" FROM "users" c
+         WHERE c."telegram_id" IS NOT NULL
+           AND c."bot_blocked_at" IS NULL
+           AND c."box_reminded_on" IS DISTINCT FROM CAST(:today AS DATE)
+           AND EXISTS (SELECT 1 FROM "daily_boxes" b WHERE b."user_id" = c."id" AND b."day" >= :since AND b."day" < :today)
+           AND NOT EXISTS (SELECT 1 FROM "daily_boxes" b WHERE b."user_id" = c."id" AND b."day" = :today)
+         ORDER BY c."id"
+         LIMIT :limit
+      )
+        AND u."box_reminded_on" IS DISTINCT FROM CAST(:today AS DATE)
+      RETURNING u."id";`,
+    { replacements: { today, since, limit: BOX_REMIND_BATCH } }
+  );
+
+  for (const row of rows) {
+    await this.send(row.id, 'daily_box_reminder', {}, { button: 'box', path: '/promo?tab=box' });
+  }
+
+  return rows.length;
+};
 
 module.exports = new NotifierService();
 module.exports.MESSAGES = MESSAGES;

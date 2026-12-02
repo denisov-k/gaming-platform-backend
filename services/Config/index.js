@@ -367,6 +367,22 @@ let Index = {
         max: Math.max(Number(getEnv('FIRST_DEPOSIT_BONUS_MAX', 10)) || 0, 0),
         wagerMultiplier: Math.max(Number(getEnv('FIRST_DEPOSIT_BONUS_WAGER', 5)) || 0, 0),
       },
+      // The box of the day (controllers/DailyBox): a small prize once a day,
+      // in the promo section. A money prize has to be bet `wagerMultiplier`
+      // times before anything can be withdrawn. `requireBotAccess`: only for
+      // players the bot may write to. The day changes at midnight of the
+      // time zone `utcOffsetHours` (Moscow). Off in tests unless a test
+      // turns it on.
+      dailyBox: {
+        enabled: getBooleanEnv('DAILY_BOX_ENABLED', ENV_CURRENT !== 'test'),
+        requireBotAccess: getBooleanEnv('DAILY_BOX_REQUIRE_BOT', true),
+        wagerMultiplier: Math.max(Number(getEnv('DAILY_BOX_WAGER', 10)) || 0, 0),
+        utcOffsetHours: Number(getEnv('DAILY_BOX_UTC_OFFSET', 3)) || 0,
+        // From this hour (UTC; 12 is 15:00 in Moscow) the bot reminds those
+        // who opened a box lately and not today's (services/Notifier). A
+        // negative value: no reminders.
+        remindHourUtc: Number(getEnv('DAILY_BOX_REMIND_HOUR_UTC', 12)),
+      },
       // Which bets count toward wagering: lost ones, and those cashed out at
       // this multiplier or above. A bet cashed out lower (1.01x, say) carries
       // next to no risk and would let a bonus be "bet" for free.

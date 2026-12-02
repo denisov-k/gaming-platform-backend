@@ -198,7 +198,7 @@ class RaffleService {
       told[entry.user_id] = entry.tickets;
       await Notifier().send(entry.user_id, 'raffle_ticket', {
         added, tickets: entry.tickets, prize, drawAt: raffle.draw_at,
-      }, { button: 'promo', path: '/promo' });
+      }, { button: 'promo', path: '/promo?tab=raffle' });
     }
     await raffle.update({ notified_tickets: told });
     return fresh.length;
@@ -213,7 +213,7 @@ class RaffleService {
     const entries = await this.tickets(raffle, now);
     const prize = await this.prizeName(raffle);
     for (const entry of entries) {
-      await Notifier().send(entry.user_id, 'raffle_reminder', { tickets: entry.tickets, prize }, { button: 'promo', path: '/promo' });
+      await Notifier().send(entry.user_id, 'raffle_reminder', { tickets: entry.tickets, prize }, { button: 'promo', path: '/promo?tab=raffle' });
     }
     return entries.length;
   }
@@ -239,7 +239,7 @@ class RaffleService {
 
       if (raffle.status === 'rolled_over') {
         for (const entry of entries) {
-          await Notifier().send(entry.user_id, 'raffle_rolled_over', { tickets: entry.tickets, prize }, { button: 'promo', path: '/promo' });
+          await Notifier().send(entry.user_id, 'raffle_rolled_over', { tickets: entry.tickets, prize }, { button: 'promo', path: '/promo?tab=raffle' });
         }
         continue;
       }
@@ -249,11 +249,11 @@ class RaffleService {
         if (entry.user_id === raffle.winner_user_id) {
           await Notifier().send(entry.user_id, 'raffle_won', {
             tickets: entry.tickets, total: raffle.total_tickets, prize,
-          }, { button: 'open', path: '/promo' });
+          }, { button: 'open', path: '/promo?tab=raffle' });
         } else {
           await Notifier().send(entry.user_id, 'raffle_lost', {
             prize, winner: maskName(winner?.name),
-          }, { button: 'promo', path: '/promo' });
+          }, { button: 'promo', path: '/promo?tab=raffle' });
         }
       }
     }

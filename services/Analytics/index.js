@@ -21,6 +21,8 @@ const CLIENT_EVENTS = new Set([
   // the crash game (forwarded by the platform)
   'onboarding_finish', 'demo_round', 'mode_switch', 'demo_hint_click', 'write_access_hint',
   'game_loaded', 'onboarding_step', 'first_visit', 'bonus_offer', 'scene_frame', 'scene_parts',
+  // the box of the day (promo section)
+  'daily_box',
 ]);
 const SOURCES = new Set(['platform', 'crash']);
 // game_loaded carries the stages of the start and the device, scene_parts

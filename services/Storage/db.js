@@ -44,6 +44,7 @@ function sequelize(Config) {
   db.raffle = require("./models/raffle.js")(sequelize, Sequelize);
   db.analyticsEvent = require("./models/analyticsEvent.js")(sequelize, Sequelize);
   db.adConversion = require("./models/adConversion.js")(sequelize, Sequelize);
+  db.dailyBox = require("./models/dailyBox.js")(sequelize, Sequelize);
   db.starsTopup = require("./models/starsTopup.js")(sequelize, Sequelize);
   db.depositAddress = require("./models/depositAddress.js")(sequelize, Sequelize);
   db.chainDeposit = require("./models/chainDeposit.js")(sequelize, Sequelize);

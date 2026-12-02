@@ -81,6 +81,12 @@ module.exports = (sequelize, Sequelize) => {
       type: Sequelize.DATE,
       allowNull: true
     },
+    // The day the bot last reminded the player of the box of the day
+    // (migration 026).
+    box_reminded_on: {
+      type: Sequelize.DATEONLY,
+      allowNull: true
+    },
     // The Telegram @username (without "@"), from the last Telegram sign-in
     // (migration 022): Stars withdrawals go to it.
     telegram_username: {

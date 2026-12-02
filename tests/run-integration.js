@@ -1258,6 +1258,127 @@ async function main() {
     }
   });
 
+  await runTest('box of the day: one a day, the prize is credited and has to be bet, only where the bot may write', async () => {
+    const Config = require('../services/Config');
+    const DailyBox = require('../controllers/DailyBox');
+    const previous = { ...Config.data.dailyBox };
+    Object.assign(Config.data.dailyBox, { enabled: true, requireBotAccess: false, wagerMultiplier: 10, utcOffsetHours: 3 });
+    const originalCallBotApi = TelegramPayments.callBotApi.bind(TelegramPayments);
+    const boxCode = (response) => (response.body?.details || []).find((detail) => detail.path === 'code')?.message;
+    const stateOf = async (id) => {
+      const user = await Storage.db.user.findByPk(id);
+      return { balance: Number(user.balance), wager: Number(user.wager_remaining) };
+    };
+    const cents = (value) => Math.round(value * 100) / 100;
+    const open = (cookie) => http.request('/promo/daily-box/open', { method: 'POST', cookie });
+
+    try {
+      // The day changes at midnight in Moscow (UTC+3).
+      assert.equal(DailyBox.dayOf(new Date('2026-12-02T20:59:59Z')), '2026-12-02');
+      assert.equal(DailyBox.dayOf(new Date('2026-12-02T21:00:00Z')), '2026-12-03');
+      assert.equal(DailyBox.nextDayAt(new Date('2026-12-02T12:00:00Z')).toISOString(), '2026-12-02T21:00:00.000Z');
+      // Every weight is reachable, from the first to the last.
+      const total = DailyBox.PRIZES.reduce((sum, prize) => sum + prize.weight, 0);
+      assert.equal(total, 10000);
+      assert.equal(DailyBox.pick(DailyBox.PRIZES, 0).value, 0.05);
+      assert.equal(DailyBox.pick(DailyBox.PRIZES, total - 1).value, 5);
+
+      const player = await signUpUser(uniqueEmail('box'));
+      const start = (await stateOf(player.body.id)).balance;
+
+      const before = await http.request('/promo/daily-box', { cookie: player.sessionCookie });
+      assert.equal(before.status, 200);
+      assert.equal(before.body.available, true);
+      assert.equal(before.body.last, null);
+      assert.ok(Math.abs(before.body.prizes.reduce((sum, prize) => sum + prize.chance, 0) - 100) < 0.01);
+
+      const opened = await open(player.sessionCookie);
+      assert.equal(opened.status, 200);
+      assert.equal(opened.body.prize.type, 'money');
+      assert.ok(opened.body.prize.value > 0);
+      assert.equal(opened.body.available, false);
+      assert.deepEqual(opened.body.last.value, opened.body.prize.value);
+      assert.deepEqual(await stateOf(player.body.id), {
+        balance: cents(start + opened.body.prize.value),
+        wager: cents(opened.body.prize.value * 10),
+      });
+
+      // Today's is taken; tomorrow's is not.
+      const again = await open(player.sessionCookie);
+      assert.equal(again.status, 409);
+      assert.equal(boxCode(again), 'already_opened');
+      const tomorrow = new Date(Date.now() + 24 * 3600_000);
+      const big = await DailyBox.open(player.body.id, { now: tomorrow, random: total - 1 });
+      assert.equal(big.prize.value, 5);
+      assert.deepEqual(await stateOf(player.body.id), {
+        balance: cents(start + opened.body.prize.value + 5),
+        wager: cents(opened.body.prize.value * 10 + 50),
+      });
+      await assert.rejects(() => DailyBox.open(player.body.id, { now: tomorrow }), /already opened/);
+
+      // A box prize is not a deposit: the first deposit bonus is still ahead.
+      assert.equal(await Transactions.hasFirstDepositBehind(player.body.id), false);
+
+      // Two requests at once: one box.
+      const twin = await signUpUser(uniqueEmail('box-twin'));
+      const both = await Promise.all([open(twin.sessionCookie), open(twin.sessionCookie)]);
+      assert.deepEqual(both.map((response) => response.status).sort(), [200, 409]);
+      assert.equal(await Storage.db.dailyBox.count({ where: { user_id: twin.body.id } }), 1);
+
+      // Only where the bot may write, when that is asked for.
+      Config.data.dailyBox.requireBotAccess = true;
+      const stranger = await signUpUser(uniqueEmail('box-stranger'));
+      await Storage.db.user.update({ telegram_id: String(900000000 + Math.floor(Math.random() * 1e6)) }, { where: { id: stranger.body.id } });
+      TelegramPayments.callBotApi = async () => {
+        throw Object.assign(new Error('Forbidden'), { description: "Forbidden: bot can't initiate conversation with a user" });
+      };
+      const refused = await open(stranger.sessionCookie);
+      assert.equal(refused.status, 409);
+      assert.equal(boxCode(refused), 'bot_not_allowed');
+      assert.equal(await Storage.db.dailyBox.count({ where: { user_id: stranger.body.id } }), 0);
+      TelegramPayments.callBotApi = async () => ({ ok: true });
+      assert.equal((await open(stranger.sessionCookie)).status, 200);
+
+      // The bot's reminder: once a day, from the hour, to those who opened a
+      // box lately and not today's.
+      const Notifier = require('../services/Notifier');
+      Config.data.dailyBox.remindHourUtc = 12;
+      const noon = new Date('2030-03-10T12:30:00Z');
+      const regular = await signUpUser(uniqueEmail('box-regular'));
+      const fresh = await signUpUser(uniqueEmail('box-fresh'));
+      const gone = await signUpUser(uniqueEmail('box-gone'));
+      for (const one of [regular, fresh, gone]) {
+        await Storage.db.user.update({ telegram_id: String(910000000 + one.body.id) }, { where: { id: one.body.id } });
+      }
+      await DailyBox.open(regular.body.id, { now: new Date('2030-03-09T10:00:00Z') });
+      await DailyBox.open(fresh.body.id, { now: new Date('2030-03-10T05:00:00Z') });
+      await DailyBox.open(gone.body.id, { now: new Date('2030-03-01T10:00:00Z') });
+      const remindedOn = async (id) => (await Storage.db.user.findByPk(id)).box_reminded_on;
+
+      assert.equal(await Notifier.remindDailyBox(new Date('2030-03-10T11:59:00Z')), 0, 'not before 15:00 in Moscow');
+      assert.equal(await remindedOn(regular.body.id), null);
+      assert.ok(await Notifier.remindDailyBox(noon) >= 1);
+      assert.equal(await remindedOn(regular.body.id), '2030-03-10', 'opened yesterday, not today');
+      assert.equal(await remindedOn(fresh.body.id), null, 'opened today already');
+      assert.equal(await remindedOn(gone.body.id), null, 'stopped opening long ago');
+      assert.equal(await Notifier.remindDailyBox(new Date('2030-03-10T14:30:00Z')), 0, 'once a day');
+      // The next day: again, unless today's is opened.
+      assert.ok(await Notifier.remindDailyBox(new Date('2030-03-11T12:30:00Z')) >= 1);
+      assert.equal(await remindedOn(regular.body.id), '2030-03-11');
+
+      // Off: nothing to open.
+      Config.data.dailyBox.enabled = false;
+      const off = await signUpUser(uniqueEmail('box-off'));
+      const offState = await http.request('/promo/daily-box', { cookie: off.sessionCookie });
+      assert.equal(offState.body.enabled, false);
+      assert.equal(offState.body.available, false);
+      assert.equal(boxCode(await open(off.sessionCookie)), 'box_disabled');
+    } finally {
+      TelegramPayments.callBotApi = originalCallBotApi;
+      Object.assign(Config.data.dailyBox, previous);
+    }
+  });
+
   await runTest('weekly draw: tickets for friends who deposited and bet, roll-over, prize request', async () => {
     const Raffle = require('../services/Raffle');
     const GiftMarketService = require('../services/GiftMarket');
