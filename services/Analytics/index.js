@@ -20,11 +20,12 @@ const CLIENT_EVENTS = new Set([
   'task_start', 'language_change', 'write_access',
   // the crash game (forwarded by the platform)
   'onboarding_finish', 'demo_round', 'mode_switch', 'demo_hint_click', 'write_access_hint',
-  'game_loaded', 'onboarding_step', 'first_visit', 'bonus_offer', 'scene_frame',
+  'game_loaded', 'onboarding_step', 'first_visit', 'bonus_offer', 'scene_frame', 'scene_parts',
 ]);
 const SOURCES = new Set(['platform', 'crash']);
-// game_loaded carries the stages of the start and the device: a dozen.
-const MAX_PROPS = 12;
+// game_loaded carries the stages of the start and the device, scene_parts
+// the parts of the first frame: over a dozen.
+const MAX_PROPS = 16;
 const DEPOSIT_REASONS = ['deposit', 'deposit_wallet', 'deposit_cryptobot', 'deposit_gift', 'deposit_chain'];
 const DAY_MS = 86_400_000;
 
