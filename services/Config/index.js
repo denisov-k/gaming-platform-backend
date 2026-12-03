@@ -373,6 +373,14 @@ let Index = {
       // players the bot may write to. The day changes at midnight of the
       // time zone `utcOffsetHours` (Moscow). Off in tests unless a test
       // turns it on.
+      // Inviting friends (services/ReferralRewards): the inviter earns
+      // `turnoverPercent` of every real bet the friends place, for as long as
+      // they play. 1% is a third of what the game keeps (3%). Off in tests
+      // unless a test turns it on.
+      referral: {
+        enabled: getBooleanEnv('REFERRAL_ENABLED', ENV_CURRENT !== 'test'),
+        turnoverPercent: Math.min(Math.max(Number(getEnv('REFERRAL_TURNOVER_PERCENT', 1)) || 0, 0), 3),
+      },
       dailyBox: {
         enabled: getBooleanEnv('DAILY_BOX_ENABLED', ENV_CURRENT !== 'test'),
         requireBotAccess: getBooleanEnv('DAILY_BOX_REQUIRE_BOT', true),

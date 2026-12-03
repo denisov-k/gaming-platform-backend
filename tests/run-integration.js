@@ -2110,6 +2110,63 @@ async function main() {
     assert.equal(collectResponse.body.unclaimed_balance, 0);
   });
 
+  await runTest('referral rewards: a share of the friends bets, credited to the cent, to collect', async () => {
+    const Config = require('../services/Config');
+    const ReferralRewards = require('../services/ReferralRewards');
+    const previous = { ...Config.data.referral };
+    Object.assign(Config.data.referral, { enabled: true, turnoverPercent: 1 });
+    try {
+      const inviter = await signUpUser(uniqueEmail('ref-inviter'));
+      const friend = await signUpUser(uniqueEmail('ref-friend'), { referrerId: String(inviter.body.id) });
+      const stranger = await signUpUser(uniqueEmail('ref-stranger'));
+      let n = 0;
+      const tag = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const bet = (user, amount) => Transactions.applyReferencedEntry({
+        userId: user.body.id, amount, type: 'decrease', reason: 'purchase', reference: `crash:bet:ref-${tag}-${++n}`, requireFunds: true,
+      });
+      const pending = async () => (await http.request('/refs/stats', { cookie: inviter.sessionCookie })).body;
+
+      await bet(friend, 10);
+      await bet(friend, 5.55);
+      await Transactions.applyReferencedEntry({
+        userId: friend.body.id, amount: 2, type: 'increase', reason: 'return',
+        reference: `crash:refund:ref-${tag}`, reverses: `crash:bet:ref-${tag}-2`,
+      }).catch(() => Transactions.increase(friend.body.id, 2, 'return', {}, true));
+      // A player without an invite brings nobody anything.
+      await bet(stranger, 50);
+
+      await ReferralRewards.accrue();
+      // 1% of 13.55 bet, rounded down to the cent.
+      let stats = await pending();
+      assert.equal(stats.uncollectedTotal, 0.13);
+      assert.deepEqual(stats.referral, { enabled: true, turnover_percent: 1 });
+
+      // Nothing new bet: nothing new credited.
+      await ReferralRewards.accrue();
+      assert.equal((await pending()).uncollectedTotal, 0.13);
+
+      // The fraction left over is credited once it has grown to a cent.
+      await bet(friend, 0.5);
+      await ReferralRewards.accrue();
+      assert.equal((await pending()).uncollectedTotal, 0.14);
+
+      const list = await http.request('/refs/referrals', { cookie: inviter.sessionCookie });
+      assert.equal(list.body.find((item) => item.id === friend.body.id)?.earnings, 0.14);
+
+      const before = Number((await Storage.db.user.findByPk(inviter.body.id)).balance);
+      const collected = await http.request('/refs/collect', { method: 'POST', cookie: inviter.sessionCookie });
+      assert.equal(collected.status, 200);
+      assert.equal(collected.body.unclaimed_balance, 0);
+      assert.equal(Number((await Storage.db.user.findByPk(inviter.body.id)).balance), Math.round((before + 0.14) * 100) / 100);
+
+      // Collected stays counted: no second credit for the same bets.
+      await ReferralRewards.accrue();
+      assert.equal((await pending()).uncollectedTotal, 0);
+    } finally {
+      Object.assign(Config.data.referral, previous);
+    }
+  });
+
   await runTest('deposit flow creates a Telegram invoice for Telegram users', async () => {
     const telegramUser = await signUpUser(uniqueEmail('telegram-user'));
 

@@ -35,7 +35,12 @@ router.get("/referrals", validate(referralTypeSchema), asyncHandler(async (req, 
 
 router.get("/stats", asyncHandler(async (req, res) => {
   const result = await Transactions.getStats(req.user.id);
-  res.status(200).send(result);
+  const referral = require("../services/Config").data.referral || {};
+  res.status(200).send({
+    ...result,
+    // What an inviter gets: this percent of every bet of their friends.
+    referral: { enabled: Boolean(referral.enabled), turnover_percent: Number(referral.turnoverPercent) || 0 },
+  });
 }));
 
 router.post("/create", validate(createLinkSchema), asyncHandler(async (req, res) => {
